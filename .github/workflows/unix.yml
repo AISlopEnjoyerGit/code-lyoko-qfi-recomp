@@ -1,0 +1,67 @@
+name: Linux and macOS
+
+# Compiles and packages for both, with a stand-in for the game's program (packaging/ci/test_program.py): nothing of the game is here.
+# Then it makes the stand-in's game from the package, as a player does with theirs, and starts it.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version
+        default: 1.0.0
+      systems:
+        description: Which ones
+        default: '["linux-x86_64", "macos-arm64", "macos-x86_64"]'
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ${{ fromJSON(inputs.systems || '["linux-x86_64", "macos-arm64", "macos-x86_64"]') }}
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.name == 'linux-x86_64' && 'ubuntu-22.04' || matrix.name == 'macos-arm64' && 'macos-15' || 'macos-15-intel' }}
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ inputs.version || '1.0.0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Tools for Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo bash packaging/linux/setup-ubuntu.sh
+          echo /usr/lib/llvm-20/bin >> "$GITHUB_PATH"
+          echo /opt/cmake/bin >> "$GITHUB_PATH"
+      - name: Tools for macOS
+        if: runner.os == 'macOS'
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.3.app # std::jthread
+          brew install ninja
+      - name: Build and package
+        run: bash packaging/ci/unix.sh "$VERSION" "$GITHUB_REPOSITORY"
+      - name: Play
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            Xvfb :9 -screen 0 1280x720x24 & sleep 1
+            export DISPLAY=:9 SDL_VIDEODRIVER=x11
+          fi
+          PROGRAM=$(find "$PWD/dist/try" -name CodeLyoko -type f | grep -v /data | head -1)
+          SDL_AUDIODRIVER=dummy bash packaging/ci/play.sh "$PWD/dist/try/data" "$PWD/dist/picture.png" "$PROGRAM" "$PWD/stand-in"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            dist/*.AppImage*
+            dist/*.zip*
+            dist/*.png
+            dist/try/data/*.log
+            dist/try/data/up/*.png
+          retention-days: 7

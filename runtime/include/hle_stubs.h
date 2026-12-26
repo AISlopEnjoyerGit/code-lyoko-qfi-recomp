@@ -18,6 +18,8 @@ void VI_HLE_WaitForNextRetracePoll();
 void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace);
 // Late tick start (see late_tick_start.h): hold each tick until shortly before the retrace it waits for.
 void VI_HLE_SetLateTickStart(bool enabled);
+// Time between retraces whatever the television format says; 0 goes back to the format
+void VI_HLE_SetRetraceInterval(uint32_t microseconds);
 // GXDrawDone reports the drawing thread; OSSleepThread reports every guest wait.
 void VI_HLE_NoteDrawThread();
 void VI_HLE_NoteGuestWait();

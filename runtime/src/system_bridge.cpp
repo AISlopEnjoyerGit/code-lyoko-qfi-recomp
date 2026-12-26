@@ -376,7 +376,7 @@ void SystemBridge::Initialize() {
 
     // StaticR.rel ctors must be run manually since we aren't using OSLink
     // kirby has no rels
-    if (::GuestRegion::Current() == ::GuestRegion::Id::Kirby) {
+    if (::GuestRegion::SingleDol()) {
         g_suppressSehReporting = false;
         return;
     }
@@ -550,9 +550,12 @@ void SystemBridge::SeedLowMemDefaults(const Memory::Config& config) {
     entries.push_back({0x800000FCu, kCpuClockHz, "__OSClock"});
     // kirby runs IOS56
     const bool kirby = ::GuestRegion::Current() == ::GuestRegion::Id::Kirby;
-    entries.push_back({0x80003140u, kirby ? 0x0038161Eu : kIos36Version, kirby ? "IOS56 version" : "IOS36 version"});
+    // lyoko's tmd asks for IOS21
+    const bool lyoko = ::GuestRegion::Current() == ::GuestRegion::Id::Lyoko;
+    entries.push_back({0x80003140u, lyoko ? 0x0015020Fu : kirby ? 0x0038161Eu : kIos36Version, "running IOS version"});
     // must match disc tmd
     if (kirby) entries.push_back({0x80003188u, 0x0038161Eu, "Expected IOS56 version"});
+    if (lyoko) entries.push_back({0x80003188u, 0x0015020Fu, "Expected IOS21 version"});
     entries.push_back({0x80003144u, kIos36Date, "IOS36 date"});
 
     if (mem1Size != 0) {

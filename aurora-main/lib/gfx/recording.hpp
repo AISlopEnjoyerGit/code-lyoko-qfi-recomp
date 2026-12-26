@@ -1,6 +1,7 @@
 #pragma once
 
 #include "types.hpp"
+#include "scene_upscale.hpp"
 
 #include <cstddef>
 #include <span>
@@ -74,6 +75,12 @@ void queue_texture_copy(wgpu::TexelCopyTextureInfo src, wgpu::TexelCopyTextureIn
 void begin_offscreen(uint32_t width, uint32_t height);
 void end_offscreen();
 bool has_normal_attachment() noexcept;
+// The 3D scene: its own targets until end_scene_pass, which hands the frame over to the upscaler and puts the result
+// into `picture` of the EFB.
+void begin_scene_pass(const scene::Targets& targets);
+void end_scene_pass(scene::Task task, const Viewport& picture);
+// Runs the upscaler alone, between everything recorded so far and the current pass.
+void queue_scene_task(scene::Task task);
 RenderTargetLayout get_render_target_layout() noexcept;
 namespace tex_palette_conv {
 struct ConvRequest;

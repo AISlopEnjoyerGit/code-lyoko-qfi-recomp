@@ -20,8 +20,9 @@ enum class Id : uint8_t {
     NtscU = 1,
     NtscJ = 2,
     Kirby = 3, // SUKE01
+    Lyoko = 4, // RLKPFK
 };
-inline constexpr size_t kCount = 4;
+inline constexpr size_t kCount = 5;
 
 struct Row {
     uint32_t address[kCount];
@@ -94,7 +95,9 @@ constexpr Row RowOf(uint32_t pal) {
     const Mapping ntscU = Map(pal, Id::NtscU);
     const Mapping ntscJ = Map(pal, Id::NtscJ);
     const Mapping kirby = Map(pal, Id::Kirby);
-    return ntscU.found && ntscJ.found && kirby.found ? Row{{pal, ntscU.address, ntscJ.address, kirby.address}}
+    const Mapping lyoko = Map(pal, Id::Lyoko);
+    return ntscU.found && ntscJ.found && kirby.found && lyoko.found
+        ? Row{{pal, ntscU.address, ntscJ.address, kirby.address, lyoko.address}}
                                       : throw "PAL address outside guest_abi/guest_versions.inc";
 }
 
@@ -107,10 +110,14 @@ namespace GuestRegion {
 
 inline Id Current() noexcept { return static_cast<Id>(kMkwGuestRegion); }
 
+// Games without Mario Kart Wii's EGG framework and StaticR.rel.
+inline bool SingleDol() noexcept { return Current() == Id::Kirby || Current() == Id::Lyoko; }
+
 template <uint32_t Pal>
 inline uint32_t Address() noexcept {
     constexpr Row row = RowOf(Pal);
-    if constexpr (row.address[1] == Pal && row.address[2] == Pal && row.address[3] == Pal) {
+    if constexpr (row.address[1] == Pal && row.address[2] == Pal && row.address[3] == Pal &&
+                  row.address[4] == Pal) {
         return Pal;
     } else {
         return row.In(Current());
@@ -122,7 +129,7 @@ template <uint32_t Pal>
 inline bool Is(uint32_t target) noexcept {
     constexpr Row row = RowOf(Pal);
     return (target == row.address[0] || target == row.address[1] || target == row.address[2] ||
-            target == row.address[3]) &&
+            target == row.address[3] || target == row.address[4]) &&
            target == row.In(Current());
 }
 
@@ -157,6 +164,8 @@ inline constexpr Facts kFacts[kCount] = {
     {"RMCJ01", 'J', 0x524D434Au, 0u, 0x80398B00u, "JPN", "RVL-001(JPN)", "LJ", "NTSC", "JP"},
     // initial r1
     {"SUKE01", 'E', 0x53554B45u, 0u, 0x808F2000u, "USA", "RVL-001(USA)", "LU", "NTSC", "US"},
+    // _stack_addr, which is also __ArenaLo
+    {"RLKPFK", 'P', 0x524C4B50u, 1u, 0x805B4640u, "EUR", "RVL-001(EUR)", "LEH", "PAL", "EU"},
 };
 
 inline const Facts& CurrentFacts() noexcept { return kFacts[static_cast<size_t>(Current())]; }

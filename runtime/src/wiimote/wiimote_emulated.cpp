@@ -1,19 +1,26 @@
 // emulated wii remote
 
+#include "lyoko_keys.h"
 #include "savestate.h"
 #include "frame_input.h"
 #include "guest_clock.h"
 #include "wiimote_emulated.h"
+#include "wiimote_ext_crypto.h"
 
 #include "guest_abi/guest_region.h"
 #include "discord_presence.h"
 #include "input_bindings.h"
+#include "lyoko_motion.h"
+#include "lyoko_test_pad.h"
 #include "mods.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
 
 #include <dolphin/pad.h>
 #include <SDL3/SDL_keyboard.h>
+#include <SDL3/SDL_mouse.h>
+#include <SDL3/SDL_video.h>
+#include <aurora/aurora.h>
 
 #include <algorithm>
 #include <atomic>
@@ -23,6 +30,8 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <optional>
+#include <string_view>
 
 extern "C" bool PAD_HLE_RumbleEnabled();
 
@@ -34,6 +43,10 @@ using Report = std::vector<uint8_t>;
 
 constexpr uint16_t kLeft = 0x0100, kRight = 0x0200, kDown = 0x0400, kUp = 0x0800, kPlus = 0x1000;
 constexpr uint16_t kTwo = 0x0001, kOne = 0x0002, kB = 0x0004, kA = 0x0008, kMinus = 0x0010;
+constexpr uint16_t kHome = 0x0080;
+// nunchuk buttons, in bits a core report never uses for buttons
+constexpr uint16_t kC = 0x4000, kZ = 0x2000;
+constexpr uint16_t kCoreButtons = 0x1F9F;
 constexpr uint8_t kZeroG = 0x80, kOneG = 0x9A;
 constexpr size_t kEepromSize = 0x1700;
 constexpr size_t kSlots = 4;
@@ -50,7 +63,17 @@ struct Input {
     bool pointer = false;
     int pointerX = 0;
     int pointerY = 0;
+    bool nunchukShake = false;
+    int stickX = 0; // -100..100
+    int stickY = 0;
+    int swing = 0; // LyokoMotion::Direction, 0 = the next in turn
+    int roll = 0;  // degrees clockwise
 };
+
+// Lyoko is held upright with a Nunchuk; Kirby is played with the remote sideways.
+bool UsesNunchuk() {
+    return ::GuestRegion::Current() == ::GuestRegion::Id::Lyoko;
+}
 
 // one PADRead for all slots
 void PadSnapshot(PADStatus (&out)[PAD_CHANMAX]) {
@@ -79,7 +102,7 @@ bool PadPresent(size_t slot) {
 // unfocused windows get nothing unless [input] background_input
 bool Unfocused() {
     static const bool background = RuntimeConfigFile::BackgroundInput();
-    return !background && SDL_GetKeyboardFocus() == nullptr;
+    return !background && !LyokoTestPad::Active() && SDL_GetKeyboardFocus() == nullptr;
 }
 
 // seconds since this slot's last sample, det mode one frame
@@ -101,6 +124,7 @@ constexpr float kAimDeadzone = 0.14f;
 constexpr float kAimCurve = 2.0f;
 // screen widths per second at full tilt
 constexpr float kAimSpeed = 0.6f;
+constexpr float kAimSpeeds[] = {0.4f, 0.6f, 0.85f, 1.15f, 1.5f};
 constexpr float kAimAspect = 16.0f / 9.0f;
 constexpr float kAimRampDelay = 0.2f;
 constexpr float kAimRampTime = 0.35f;
@@ -113,7 +137,7 @@ struct Aim {
     float tilt = 0.0f;
 };
 
-void AimPointer(size_t slot, const PADStatus& p, float dt, int& outX, int& outY) {
+void AimPointer(size_t slot, const PADStatus& p, float dt, int& outX, int& outY, const LyokoMotion::Sample& motion = {}) {
     static Aim aims[kSlots];
     Aim& a = aims[slot];
     float sx = p.substickX / kAimStickMax;
@@ -124,19 +148,137 @@ void AimPointer(size_t slot, const PADStatus& p, float dt, int& outX, int& outY)
         const float m = std::pow((unit - kAimDeadzone) / (1.0f - kAimDeadzone), kAimCurve);
         a.tilt = unit >= kAimFullTilt ? a.tilt + dt : 0.0f;
         const float ramp = std::clamp((a.tilt - kAimRampDelay) / kAimRampTime, 0.0f, 1.0f);
-        const float speed = m * kAimSpeed * 2.0f * (1.0f + (kAimRampBoost - 1.0f) * ramp);
+        const float setting = UsesNunchuk() ? kAimSpeeds[RuntimeConfigFile::StickAimSpeed() - 1] : kAimSpeed;
+        const float speed = m * setting * 2.0f * (1.0f + (kAimRampBoost - 1.0f) * ramp);
         a.x = std::clamp(a.x + sx / mag * speed * dt, -1.0f, 1.0f);
         a.y = std::clamp(a.y + sy / mag * speed * kAimAspect * dt, -1.0f, 1.0f);
     } else {
         a.tilt = 0.0f;
     }
+    if (motion.recenter) {
+        a.x = a.y = 0.0f;
+    }
+    a.x = std::clamp(a.x + motion.aimX, -1.0f, 1.0f);
+    a.y = std::clamp(a.y + motion.aimY, -1.0f, 1.0f);
     outX = static_cast<int>(std::lround(a.x * kAimRange * kPointerScale));
     outY = static_cast<int>(std::lround(a.y * kAimRange * kPointerScale));
+}
+
+// The mouse aims while it is over the window; a stick takes over as soon as it moves.
+bool MousePointer(int& outX, int& outY) {
+    SDL_Window* const window = aurora_get_window();
+    if (window == nullptr || SDL_GetMouseFocus() != window) return false;
+    int w = 0, h = 0;
+    if (!SDL_GetWindowSize(window, &w, &h) || w <= 0 || h <= 0) return false;
+    float mx = 0.0f, my = 0.0f;
+    SDL_GetMouseState(&mx, &my);
+    // Lyoko's cursor moves over a 4:3 canvas centred in the window, whatever the window's shape
+    const float wide = UsesNunchuk() ? static_cast<float>(w) / static_cast<float>(h) / (4.0f / 3.0f) : 1.0f;
+    const float x = std::clamp((mx / static_cast<float>(w) * 2.0f - 1.0f) * std::max(wide, 1.0f), -1.0f, 1.0f);
+    const float y = std::clamp((my / static_cast<float>(h) * 2.0f - 1.0f) / std::min(wide, 1.0f), -1.0f, 1.0f);
+    outX = static_cast<int>(std::lround(x * kAimRange * kPointerScale));
+    outY = static_cast<int>(std::lround(y * kAimRange * kPointerScale));
+    return true;
+}
+
+int StickAxis(int value, int limit) {
+    constexpr int kDeadzone = 12;
+    if (std::abs(value) < kDeadzone) return 0;
+    return std::clamp(value * 100 / limit, -100, 100);
+}
+
+// A flick lasts one report, a press is seen for longer: keep it until the remote has played it
+constexpr float kFlickSeconds = 0.05f;
+// degrees at full stick on the tightrope
+constexpr float kStickRoll = 45.0f;
+
+// Remote upright plus Nunchuk: left stick moves, right stick, mouse or gyro aims.
+Input SampleNunchukInput(size_t slot) {
+    Input in;
+    PADStatus pads[PAD_CHANMAX];
+    PadSnapshot(pads);
+    const PADStatus& p = pads[slot];
+    LyokoMotion::Sample motion;
+    if (p.err == PAD_ERR_NONE) {
+        const uint16_t b = p.button;
+        const float dt = PointerDt(slot);
+        motion = LyokoMotion::Poll(static_cast<uint32_t>(slot), dt);
+        if (motion.minus) in.buttons |= kMinus;
+        if (motion.guard) in.buttons |= kZ;
+        if (b & PAD_BUTTON_A) in.buttons |= kA;
+        if (b & PAD_BUTTON_B) in.buttons |= kB;
+        if (b & PAD_BUTTON_X) in.buttons |= kC;
+        // Ulrich's sword is a swing with B held, and B is every other character's attack
+        if (b & PAD_BUTTON_Y) { in.shake = true; in.buttons |= kB; }
+        if ((b & PAD_TRIGGER_L) || p.triggerLeft > kTriggerThreshold) in.buttons |= kZ;
+        if ((b & PAD_TRIGGER_R) || p.triggerRight > kTriggerThreshold) in.buttons |= kB;
+        if (b & PAD_TRIGGER_Z) in.shake = true;
+        if (b & PAD_BUTTON_START) in.buttons |= kPlus;
+        if (b & PAD_BUTTON_LEFT) in.buttons |= kLeft;
+        if (b & PAD_BUTTON_RIGHT) in.buttons |= kRight;
+        if (b & PAD_BUTTON_UP) in.buttons |= kUp;
+        if (b & PAD_BUTTON_DOWN) in.buttons |= kDown;
+        in.stickX = StickAxis(p.stickX, 72);
+        in.stickY = StickAxis(p.stickY, 72);
+        in.pointer = true;
+        AimPointer(slot, p, dt, in.pointerX, in.pointerY, motion);
+        static LyokoMotion::Direction flick[kSlots]{};
+        static float flickLeft[kSlots]{};
+        if (motion.flick != LyokoMotion::Direction::None) {
+            flick[slot] = motion.flick;
+            flickLeft[slot] = kFlickSeconds;
+        }
+        if (flickLeft[slot] > 0.0f) {
+            flickLeft[slot] -= dt;
+            in.shake = true;
+            in.swing = static_cast<int>(flick[slot]);
+        }
+    }
+    if (slot != 0) return in;
+    const bool aiming = p.err == PAD_ERR_NONE &&
+                        (motion.aiming || motion.recenter || std::abs(p.substickX) > 14 || std::abs(p.substickY) > 14);
+    static bool mouseAims = true;
+    static float lastX = -1.0f, lastY = -1.0f;
+    float mx = 0.0f, my = 0.0f;
+    const SDL_MouseButtonFlags mouse = SDL_GetMouseState(&mx, &my);
+    if (aiming) mouseAims = false;
+    else if (mx != lastX || my != lastY) mouseAims = true;
+    lastX = mx; lastY = my;
+    unsigned held = 0; // buttons count while the mouse points at the picture
+    int px = 0, py = 0;
+    if (mouseAims && MousePointer(px, py)) {
+        in.pointer = true; in.pointerX = px; in.pointerY = py;
+        held |= mouse;
+    }
+    const bool* const keys = SDL_GetKeyboardFocus() != nullptr ? SDL_GetKeyboardState(nullptr) : nullptr;
+    const auto down = [&](LyokoKeys::Action action) { return LyokoKeys::Held(action, keys, held); };
+    if (down(LyokoKeys::StickLeft)) in.stickX = -100;
+    if (down(LyokoKeys::StickRight)) in.stickX = 100;
+    if (down(LyokoKeys::StickUp)) in.stickY = 100;
+    if (down(LyokoKeys::StickDown)) in.stickY = -100;
+    static constexpr std::pair<LyokoKeys::Action, uint16_t> kButtons[] = {
+        {LyokoKeys::Jump, kA}, {LyokoKeys::Shoot, kB}, {LyokoKeys::Attack, kB}, {LyokoKeys::Guard, kZ}, {LyokoKeys::Power, kC},
+        {LyokoKeys::Left, kLeft}, {LyokoKeys::Right, kRight}, {LyokoKeys::Up, kUp}, {LyokoKeys::Down, kDown},
+        {LyokoKeys::One, kOne}, {LyokoKeys::Two, kTwo}, {LyokoKeys::Pause, kPlus}, {LyokoKeys::Minus, kMinus}, {LyokoKeys::Home, kHome},
+    };
+    for (const auto& [action, button] : kButtons) {
+        if (down(action)) in.buttons |= button;
+    }
+    if (down(LyokoKeys::Attack) || down(LyokoKeys::Swing)) in.shake = true;
+    if (in.shake && in.swing == 0 && LyokoMotion::Throwing() && std::abs(in.stickX) > 40) {
+        in.swing = static_cast<int>(in.stickX > 0 ? LyokoMotion::Direction::Right : LyokoMotion::Direction::Left);
+    }
+    if (LyokoMotion::Balancing()) {
+        const float roll = motion.roll + static_cast<float>(in.stickX) / 100.0f * kStickRoll;
+        in.roll = static_cast<int>(std::lround(std::clamp(roll, -70.0f, 70.0f)));
+    }
+    return in;
 }
 
 Input SampleHostInput(size_t slot) {
     Input in;
     if (InputBindings::InputBlocked() || Unfocused()) return in;
+    if (UsesNunchuk()) return SampleNunchukInput(slot);
     PADStatus pads[PAD_CHANMAX];
     PadSnapshot(pads);
     bool left = false, right = false, up = false, down = false;
@@ -195,11 +337,39 @@ Input ReadHostInput(size_t slot) {
     const FrameInput::Input& f = g_latched[slot];
     Input in;
     in.buttons = f.buttons;
-    in.shake = f.shake != 0;
+    in.shake = (f.shake & 1) != 0;
+    in.nunchukShake = (f.shake & 2) != 0;
+    in.swing = f.shake >> 2;
+    in.roll = f.roll;
+    in.stickX = f.stickX;
+    in.stickY = f.stickY;
     in.pointer = f.pointer != 0;
     in.pointerX = f.pointerX;
     in.pointerY = f.pointerY;
     return in;
+}
+
+// LYOKO_TRACE_WIIMOTE=1 logs everything but plain data reports.
+void Trace(const char* what, const uint8_t* d, size_t n) {
+    static const bool on = std::getenv("LYOKO_TRACE_WIIMOTE") != nullptr;
+    static int left = 400;
+    if (!on || left <= 0) return;
+    --left;
+    char line[128];
+    size_t used = 0;
+    for (size_t i = 0; i < n && used + 4 < sizeof(line); ++i) used += std::snprintf(line + used, sizeof(line) - used, "%02X ", d[i]);
+    RT_LOG(RT_TAG_HLE) << "[wiimote] " << what << ' ' << std::string_view(line, used) << std::endl;
+}
+
+void TraceInput(const Input& in) {
+    static Input last;
+    if (in.buttons == last.buttons && in.shake == last.shake && in.swing == last.swing && in.roll == last.roll &&
+        std::abs(in.stickX - last.stickX) < 25 && std::abs(in.stickY - last.stickY) < 25 &&
+        std::abs(in.pointerX - last.pointerX) < 200 && std::abs(in.pointerY - last.pointerY) < 200) return;
+    last = in;
+    RT_LOG(RT_TAG_HLE) << "[testpad] -> remote buttons " << std::hex << in.buttons << std::dec << " swing " << in.shake << '/' << in.swing
+                       << " stick " << in.stickX << ',' << in.stickY << " pointer " << in.pointerX << ',' << in.pointerY
+                       << " roll " << in.roll << std::endl;
 }
 
 uint8_t Checksum(const uint8_t* d, size_t n) {
@@ -221,6 +391,17 @@ public:
         for (size_t base : {size_t(0x16), size_t(0x20)}) {
             std::memcpy(&m_eeprom[base], accel, sizeof(accel));
             m_eeprom[base + 9] = Checksum(accel, sizeof(accel));
+        }
+        if (UsesNunchuk()) {
+            // zero g, one g, then stick max/min/centre per axis, stored twice
+            const uint8_t cal[14] = {0x80, 0x80, 0x80, 0, 0xB3, 0xB3, 0xB3, 0, 0xFF, 0x00, 0x80, 0xFF, 0x00, 0x80};
+            for (size_t base : {size_t(0x20), size_t(0x30)}) {
+                std::memcpy(&m_regExt[base], cal, sizeof(cal));
+                m_regExt[base + 14] = Checksum(cal, sizeof(cal));
+                m_regExt[base + 15] = static_cast<uint8_t>(m_regExt[base + 14] + 0x55);
+            }
+            const uint8_t id[6] = {0x00, 0x00, 0xA4, 0x20, 0x00, 0x00};
+            std::memcpy(&m_regExt[0xFA], id, sizeof(id));
         }
     }
 
@@ -267,6 +448,7 @@ public:
 
     void Output(const uint8_t* r, size_t size) {
         if (size < 2) return;
+        if (r[0] != 0x18) Trace("game ->", r, size);
         std::lock_guard<std::mutex> lock(m_mutex);
         SetRumble(r[1] & 0x01);
         const bool ack = r[1] & 0x02;
@@ -291,18 +473,21 @@ public:
 
     bool Pop(Report& out) {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (!m_pending.empty()) { out = std::move(m_pending.front()); m_pending.pop_front(); return true; }
+        if (!m_pending.empty()) { out = std::move(m_pending.front()); m_pending.pop_front(); Trace("   <- remote", out.data(), out.size()); return true; }
         if (!m_linked) return false;
         const auto now = GuestClock::Now();
         const Input in = ReadHostInput(m_slot);
         g_shakeHeld[m_slot] = in.shake;
+        if (LyokoTestPad::Active() && m_slot == 0) TraceInput(in);
         // button changes skip the interval
         if (in.buttons == m_lastButtons && !m_resend && now - m_lastSent < kReportInterval) return false;
         const bool accelMode = m_mode == 0x31 || m_mode == 0x33 || m_mode == 0x35 || m_mode == 0x37;
         const bool irMode = m_mode == 0x33 || m_mode == 0x36 || m_mode == 0x37;
-        if (!m_resend && !m_continuous && !accelMode && !(irMode && m_ir) && in.buttons == m_lastButtons) return false;
+        const bool extMode = UsesNunchuk() && (m_mode == 0x32 || m_mode >= 0x34);
+        if (!m_resend && !m_continuous && !accelMode && !extMode && !(irMode && m_ir) && in.buttons == m_lastButtons) return false;
         m_lastButtons = in.buttons; m_lastSent = now; m_resend = false;
         out = Data(in);
+        if (static uint8_t traced = 0; traced != m_mode) { traced = m_mode; Trace("   <- first data", out.data(), out.size()); }
         return true;
     }
 
@@ -314,8 +499,8 @@ private:
     }
 
     void PushButtons(Report& r) {
-        r.push_back(static_cast<uint8_t>(m_lastButtons >> 8));
-        r.push_back(static_cast<uint8_t>(m_lastButtons));
+        r.push_back(static_cast<uint8_t>((m_lastButtons & kCoreButtons) >> 8));
+        r.push_back(static_cast<uint8_t>(m_lastButtons & kCoreButtons));
     }
 
     void Ack(uint8_t id, uint8_t error) {
@@ -325,7 +510,8 @@ private:
 
     void Status() {
         Report r{0x20}; PushButtons(r);
-        r.push_back(static_cast<uint8_t>((m_leds << 4) | (m_ir ? 0x08 : 0) | (m_speaker ? 0x04 : 0)));
+        r.push_back(static_cast<uint8_t>((m_leds << 4) | (m_ir ? 0x08 : 0) | (m_speaker ? 0x04 : 0) |
+                                         (UsesNunchuk() ? 0x02 : 0)));
         r.push_back(0); r.push_back(0);
         r.push_back(0xC8); // battery, 4 bars
         m_pending.push_back(std::move(r));
@@ -335,7 +521,8 @@ private:
         switch (space) {
         case 0xA2: return &m_regSpeaker[addr & 0xFF];
         case 0xB0: return &m_regIr[addr & 0xFF];
-        default: return nullptr; // no extension
+        case 0xA4: return UsesNunchuk() ? &m_regExt[addr & 0xFF] : nullptr;
+        default: return nullptr;
         }
     }
 
@@ -350,6 +537,8 @@ private:
                 uint8_t* p = Register(r[2], static_cast<uint16_t>(addr + i));
                 if (!p) { error = 7; break; }
                 *p = r[6 + i];
+                const uint8_t low = static_cast<uint8_t>(addr + i);
+                if (r[2] == 0xA4 && low >= 0x40 && low < 0x50) m_extKeyDirty = true;
             } else {
                 if (addr + i >= kEepromSize) { error = 8; break; }
                 m_eeprom[addr + i] = r[6 + i];
@@ -370,7 +559,11 @@ private:
             for (size_t i = 0; i < n && !error; ++i) {
                 if (reg) {
                     uint8_t* p = Register(r[2], static_cast<uint16_t>(addr + i));
-                    if (!p) error = 7; else data[i] = *p;
+                    if (!p) error = 7;
+                    else {
+                        data[i] = *p;
+                        if (r[2] == 0xA4) EncryptExt(&data[i], static_cast<uint8_t>(addr + i), 1);
+                    }
                 } else if (addr + i >= kEepromSize) {
                     error = 8;
                 } else {
@@ -387,11 +580,88 @@ private:
         }
     }
 
+    void EncryptExt(uint8_t* data, uint32_t address, size_t size) {
+        if (m_regExt[0xF0] != 0xAA) return;
+        if (m_extKeyDirty) {
+            std::array<uint8_t, 16> key{};
+            std::copy_n(&m_regExt[0x40], key.size(), key.begin());
+            m_extTables = ExtCrypto::FromKey(key);
+            m_extKeyDirty = false;
+        }
+        if (m_extTables) m_extTables->Encrypt(data, address, size);
+    }
+
+    // One press is one swing: a jolt the game reads the direction from, then a slow return it does
+    // not take for another. Presses go through the four directions, which is what combos ask for.
+    // Held, the remote is shaken up and down.
+    void Swing(const Input& in) {
+        using LyokoMotion::Direction;
+        // The game library clips readings at 3.4 g and keeps 30% of each new one, and a hit needs a jump of
+        // 1 g after that: only enough upwards, against gravity, with a wind-up like a real arm's.
+        constexpr int kPeak = 101;  // 3.9 g
+        constexpr int kWindUp = 36; // 1.4 g
+        constexpr unsigned kWindTicks = 6, kPeakTicks = 3, kReturnTicks = 17, kSwingTicks = 28, kShakeTicks = 6;
+        m_swingX = m_swingZ = 0;
+        if (m_swingTick == 0) {
+            if (!in.shake) return;
+            m_swingDirection = static_cast<uint8_t>(in.swing);
+            if (m_swingDirection == 0) {
+                constexpr Direction kOrder[] = {Direction::Right, Direction::Left, Direction::Up, Direction::Down};
+                m_swingDirection = static_cast<uint8_t>(kOrder[m_swingCount++ % 4]);
+            }
+        }
+        const unsigned tick = m_swingTick++;
+        if (tick >= kSwingTicks) {
+            const unsigned shake = tick - kSwingTicks;
+            if (!in.shake && shake % (2 * kShakeTicks) == 0) { m_swingTick = 0; return; }
+            m_swingZ = (shake / kShakeTicks) % 2 == 0 ? kPeak : -kPeak;
+            return;
+        }
+        constexpr unsigned kReturnStart = kWindTicks + kPeakTicks, kReturnEnd = kReturnStart + kReturnTicks;
+        const int size = tick < kWindTicks ? -kWindUp * static_cast<int>(tick + 1) / static_cast<int>(kWindTicks)
+                         : tick < kReturnStart ? kPeak
+                         : tick < kReturnEnd ? kPeak * static_cast<int>(kReturnEnd - tick) / static_cast<int>(kReturnTicks + 1) : 0;
+        // the remote's X axis points left and its Z axis up
+        switch (static_cast<Direction>(m_swingDirection)) {
+        case Direction::Right: m_swingX = -size; break;
+        case Direction::Left: m_swingX = size; break;
+        case Direction::Up: m_swingZ = size; break;
+        case Direction::Down: m_swingZ = -size; break;
+        default: break;
+        }
+    }
+
+    void PushNunchuk(Report& r, const Input& in, size_t size) {
+        uint8_t d[21]{};
+        if (UsesNunchuk()) {
+            uint8_t ax = 0x80, ay = 0x80, az = 0xB3;
+            if (in.nunchukShake) {
+                const bool phase = (++m_shakeTick / 2) & 1;
+                ax = phase ? 0xF8 : 0x08; ay = phase ? 0x08 : 0xF8; az = phase ? 0xF8 : 0x20;
+            }
+            // against the remote: climbing wants the hands to alternate, gliding only wants both to move
+            az = static_cast<uint8_t>(std::clamp(az - m_swingZ * 0x33 / 0x1A, 0, 0xFF));
+            // a real stick reaches about 100 counts from the centre
+            d[0] = static_cast<uint8_t>(0x80 + in.stickX);
+            d[1] = static_cast<uint8_t>(0x80 + in.stickY);
+            d[2] = ax; d[3] = ay; d[4] = az;
+            d[5] = static_cast<uint8_t>(((in.buttons & kC) ? 0 : 0x02) | ((in.buttons & kZ) ? 0 : 0x01)); // active low
+            std::copy_n(d, 6, &m_regExt[0]);
+            EncryptExt(d, 0, size);
+        }
+        r.insert(r.end(), d, d + size);
+    }
+
     Report Data(const Input& in) {
         Report r{m_mode};
         PushButtons(r);
         uint8_t ax = kZeroG, ay = kZeroG, az = kOneG;
-        if (in.shake) {
+        if (UsesNunchuk()) {
+            Swing(in);
+            const float roll = static_cast<float>(in.roll) / 57.29578f;
+            ax = static_cast<uint8_t>(std::clamp<int>(kZeroG + std::lround(std::sin(roll) * 26.0f) + m_swingX, 0, 0xFF));
+            az = static_cast<uint8_t>(std::clamp<int>(kZeroG + std::lround(std::cos(roll) * 26.0f) + m_swingZ, 0, 0xFF));
+        } else if (in.shake) {
             const bool phase = (++m_shakeTick / 2) & 1;
             ax = phase ? 0xE8 : 0x18; ay = phase ? 0x18 : 0xE8; az = phase ? 0xE8 : 0x30;
         }
@@ -400,9 +670,17 @@ private:
         // c stick pointer, two sensor bar dots
         int dots[2][2] = {{0x3FF, 0x3FF}, {0x3FF, 0x3FF}};
         if (m_ir && in.pointer) {
-            const int cx = 512 - in.pointerX * 3 / kPointerScale, cy = 384 + in.pointerY * 2 / kPointerScale;
-            dots[0][0] = std::clamp(cx - 100, 0, 1023); dots[0][1] = std::clamp(cy, 0, 767);
-            dots[1][0] = std::clamp(cx + 100, 0, 1023); dots[1][1] = dots[0][1];
+            int px = in.pointerX, py = in.pointerY;
+            if (UsesNunchuk()) {
+                // Measured on Lyoko's own cursor: full scale lands on the picture's edges.
+                px = px * 1215 / 1760;
+                py = py * 1800 / 1760 - 820;
+            }
+            const int cx = 512 - px * 3 / kPointerScale, cy = 384 + py * 2 / kPointerScale;
+            const float roll = static_cast<float>(in.roll) / 57.29578f;
+            const int dx = static_cast<int>(std::lround(std::cos(roll) * 100.0f)), dy = static_cast<int>(std::lround(std::sin(roll) * 100.0f));
+            dots[0][0] = std::clamp(cx - dx, 0, 1023); dots[0][1] = std::clamp(cy - dy, 0, 767);
+            dots[1][0] = std::clamp(cx + dx, 0, 1023); dots[1][1] = std::clamp(cy + dy, 0, 767);
         }
         auto irExtended = [&] {
             for (int i = 0; i < 4; ++i) {
@@ -425,13 +703,13 @@ private:
         switch (m_mode) {
         case 0x30: break;
         case 0x31: accel(); break;
-        case 0x32: fill(8, 0); break;
+        case 0x32: PushNunchuk(r, in, 8); break;
         case 0x33: accel(); irExtended(); break;
-        case 0x34: fill(19, 0); break;
-        case 0x35: accel(); fill(16, 0); break;
-        case 0x36: irBasic(); fill(9, 0); break;
-        case 0x37: accel(); irBasic(); fill(6, 0); break;
-        case 0x3D: r.resize(1); fill(21, 0); break;
+        case 0x34: PushNunchuk(r, in, 19); break;
+        case 0x35: accel(); PushNunchuk(r, in, 16); break;
+        case 0x36: irBasic(); PushNunchuk(r, in, 9); break;
+        case 0x37: accel(); irBasic(); PushNunchuk(r, in, 6); break;
+        case 0x3D: r.resize(1); PushNunchuk(r, in, 21); break;
         default: r[0] = 0x30; break;
         }
         return r;
@@ -442,10 +720,11 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         w.Pod(static_cast<uint32_t>(m_pending.size()));
         for (const Report& r : m_pending) w.Vec(r);
-        w.Pod(m_eeprom); w.Pod(m_regSpeaker); w.Pod(m_regIr);
+        w.Pod(m_eeprom); w.Pod(m_regSpeaker); w.Pod(m_regIr); w.Pod(m_regExt);
         w.Pod(m_mode); w.Pod(m_leds); w.Pod(m_continuous); w.Pod(m_ir); w.Pod(m_speaker);
         w.Pod(m_rumble); w.Pod(m_linked); w.Pod(m_asleep); w.Pod(m_wake); w.Pod(m_wasPresent);
         w.Pod(m_lastButtons); w.Pod(m_resend); w.Pod(m_shakeTick); w.Pod(m_lastSent);
+        w.Pod(m_swingTick); w.Pod(m_swingCount); w.Pod(m_swingDirection);
     }
 
     void LoadState(Savestate::Reader& r) {
@@ -458,7 +737,8 @@ public:
             r.Vec(report);
             m_pending.push_back(std::move(report));
         }
-        r.Pod(m_eeprom); r.Pod(m_regSpeaker); r.Pod(m_regIr);
+        r.Pod(m_eeprom); r.Pod(m_regSpeaker); r.Pod(m_regIr); r.Pod(m_regExt);
+        m_extKeyDirty = true;
         r.Pod(m_mode); r.Pod(m_leds); r.Pod(m_continuous); r.Pod(m_ir); r.Pod(m_speaker);
         bool rumble = false;
         uint16_t lastButtons = 0;
@@ -466,6 +746,7 @@ public:
         Clock::time_point lastSent{};
         r.Pod(rumble); r.Pod(m_linked); r.Pod(m_asleep); r.Pod(m_wake); r.Pod(m_wasPresent);
         r.Pod(lastButtons); r.Pod(resend); r.Pod(m_shakeTick); r.Pod(lastSent);
+        r.Pod(m_swingTick); r.Pod(m_swingCount); r.Pod(m_swingDirection);
         SetRumble(rumble);
         if (GuestClock::Deterministic()) {
             m_lastButtons = lastButtons;
@@ -484,6 +765,9 @@ private:
     std::array<uint8_t, kEepromSize> m_eeprom{};
     std::array<uint8_t, 256> m_regSpeaker{};
     std::array<uint8_t, 256> m_regIr{};
+    std::array<uint8_t, 256> m_regExt{};
+    bool m_extKeyDirty = true;
+    std::optional<ExtCrypto::Tables> m_extTables;
     uint8_t m_mode = 0x30;
     uint8_t m_leds = 0;
     bool m_continuous = false;
@@ -497,6 +781,11 @@ private:
     uint16_t m_lastButtons = 0;
     bool m_resend = true;
     unsigned m_shakeTick = 0;
+    unsigned m_swingTick = 0;
+    unsigned m_swingCount = 0;
+    uint8_t m_swingDirection = 0;
+    int m_swingX = 0; // raw accelerometer counts for the report being built
+    int m_swingZ = 0;
     Clock::time_point m_lastSent{};
 };
 
@@ -525,11 +814,12 @@ void PublishPresence() {
     if (players == last) return;
     last = players;
     DiscordPresence::Activity a;
-    a.details = "Kirby's Return to Dream Land";
+    a.details = ::GuestRegion::Current() == ::GuestRegion::Id::Kirby ? "Kirby's Return to Dream Land"
+                                                                                    : "Code Lyoko: Quest for Infinity";
     a.state = players > 1 ? "Co-op" : "Solo";
     if (players > 1) { a.partySize = static_cast<uint32_t>(players); a.partyMax = kSlots; }
     a.largeImageKey = "icon";
-    a.largeImageText = "KirbyWiiRecomp";
+    a.largeImageText = "Code Lyoko: Quest for Infinity";
     DiscordPresence::SetBasicActivity(std::move(a));
 }
 
@@ -537,7 +827,7 @@ void PublishPresence() {
 
 bool ShakeHeld(size_t slot) {
     if (slot >= FrameInput::kSlots) return false;
-    if (GuestClock::Deterministic()) return g_latched[slot].shake != 0;
+    if (GuestClock::Deterministic()) return (g_latched[slot].shake & 1) != 0;
     return g_shakeHeld[slot];
 }
 
@@ -545,7 +835,7 @@ bool EmulatedEnabled() {
     static const bool enabled = [] {
         if (const char* env = std::getenv("WIICOMPILED_EMULATED_WIIMOTE"); env && *env) return *env != '0';
         // mkw uses gc pads
-        return ::GuestRegion::Current() == ::GuestRegion::Id::Kirby;
+        return ::GuestRegion::SingleDol();
     }();
     return enabled;
 }
@@ -606,7 +896,10 @@ void Latch() {
         Input& f = Wiimote::g_latched[slot];
         f.buttons = in.buttons;
         f.present = (slot == 0 || Wiimote::PadPresent(slot)) ? 1 : 0;
-        f.shake = in.shake ? 1 : 0;
+        f.shake = static_cast<uint8_t>((in.shake ? 1 : 0) | (in.nunchukShake ? 2 : 0) | (in.swing << 2));
+        f.roll = static_cast<int8_t>(in.roll);
+        f.stickX = static_cast<int8_t>(in.stickX);
+        f.stickY = static_cast<int8_t>(in.stickY);
         f.pointer = in.pointer ? 1 : 0;
         f.pointerX = static_cast<int16_t>(in.pointerX);
         f.pointerY = static_cast<int16_t>(in.pointerY);

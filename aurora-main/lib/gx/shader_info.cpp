@@ -1,3 +1,4 @@
+#include "../gfx/scene_upscale.hpp"
 #include "shader_info.hpp"
 
 #include "../gfx/recording.hpp"
@@ -60,7 +61,7 @@ Vec4<float> texture_size_bias(const gfx::TextureBind& tex) {
     const float replacementScale = static_cast<float>(tex.ref->size.width) / std::max(width, 1.f);
     vpBias = std::log2(viewportScale / std::max(replacementScale, 0.001f));
   }
-  return {width, height, tex.texObj.lod_bias() + vpBias, 0.0f};
+  return {width, height, tex.texObj.lod_bias() + vpBias + gfx::scene::mip_bias(), 0.0f};
 }
 
 void color_arg_reg_info(GXTevColorArg arg, const TevStage& stage, ShaderInfo& info) {
@@ -440,6 +441,14 @@ static void fill_uniform(ByteBuffer& buf, const ShaderInfo& info) noexcept {
     }
   }
   auto proj = g_gxState.proj;
+  if (gfx::scene::active()) {
+    // clip.xy += jitter * w, with w = -z
+    const auto jitter = gfx::scene::jitter_ndc();
+    for (int i = 0; i < 4; ++i) {
+      proj.m0[i] += jitter.x * proj.m3[i];
+      proj.m1[i] += jitter.y * proj.m3[i];
+    }
+  }
   if constexpr (UseReversedZ) {
     proj.m2 = proj.m2 * Vec4{-1.f, -1.f, -1.f, -1.f};
   } else {

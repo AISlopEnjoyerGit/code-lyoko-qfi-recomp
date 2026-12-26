@@ -41,6 +41,13 @@ Vec2<uint32_t> render_mode_size_locked() noexcept {
   return {std::max<uint32_t>(g_renderMode->fbWidth, 640), std::max<uint32_t>(g_renderMode->efbHeight, 528)};
 }
 
+Vec2<uint32_t> visible_size_locked() noexcept {
+  if (!g_renderMode) {
+    return {640, 528};
+  }
+  return {g_renderMode->fbWidth, g_renderMode->efbHeight};
+}
+
 } // namespace
 
 Vec2<uint32_t> render_mode_size() noexcept {
@@ -53,6 +60,7 @@ void configure(const GXRenderModeObj* rm) noexcept {
   {
     std::lock_guard lock(g_renderModeMutex);
     const auto oldSize = render_mode_size_locked();
+    const auto oldVisible = visible_size_locked();
     if (rm == nullptr) {
       g_renderMode.reset();
     } else {
@@ -62,7 +70,8 @@ void configure(const GXRenderModeObj* rm) noexcept {
     if (rm == nullptr) {
       g_presentAspectCorrection.store(1.f, std::memory_order_release);
     }
-    sizeChanged = render_mode_size_locked() != oldSize;
+    // The automatic resolution depends on the visible part as well
+    sizeChanged = render_mode_size_locked() != oldSize || visible_size_locked() != oldVisible;
   }
   // Never hold the mode lock across a resize request or a renderer callback.
   if (sizeChanged) {
@@ -76,10 +85,7 @@ Vec2<uint32_t> configured_fb_size() noexcept {
 
 Vec2<uint32_t> visible_fb_size() noexcept {
   std::lock_guard lock(g_renderModeMutex);
-  if (!g_renderMode) {
-    return {640, 528};
-  }
-  return {g_renderMode->fbWidth, g_renderMode->efbHeight};
+  return visible_size_locked();
 }
 
 float present_aspect_correction() noexcept {

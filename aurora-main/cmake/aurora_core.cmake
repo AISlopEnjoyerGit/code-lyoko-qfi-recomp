@@ -89,6 +89,9 @@ if (AURORA_ENABLE_GX)
     target_sources(aurora_core PRIVATE
             lib/webgpu/gpu.cpp
             lib/webgpu/gpu_cache.cpp
+            lib/webgpu/upscaler.cpp
+            lib/webgpu/streamline.cpp
+            lib/webgpu/fsr.cpp
             lib/webgpu/gpu_prof.cpp
             lib/gfx/presentation.cpp
             lib/dawn/BackendBinding.cpp
@@ -98,6 +101,21 @@ if (AURORA_ENABLE_GX)
         set_source_files_properties(lib/dawn/TracyPlatform.cpp PROPERTIES COMPILE_FLAGS -fno-rtti)
     endif ()
     target_link_libraries(aurora_core PRIVATE dawn::webgpu_dawn)
+    # Headers of the NVIDIA Streamline SDK; the DLLs are loaded at run time from streamline/ next to the game
+    set(AURORA_STREAMLINE_INCLUDE_DIR "" CACHE PATH "include folder of the NVIDIA Streamline SDK")
+    if (WIN32 AND AURORA_STREAMLINE_INCLUDE_DIR)
+        set_source_files_properties(lib/webgpu/streamline.cpp PROPERTIES
+                COMPILE_DEFINITIONS AURORA_STREAMLINE
+                INCLUDE_DIRECTORIES "${AURORA_STREAMLINE_INCLUDE_DIR}")
+        target_link_libraries(aurora_core PRIVATE dxguid uuid)
+    endif ()
+    # Headers of AMD's FSR SDK; the DLLs are loaded at run time from fsr/ next to the game
+    set(AURORA_FSR_INCLUDE_DIR "" CACHE PATH "include folder of the AMD FSR SDK")
+    if (WIN32 AND AURORA_FSR_INCLUDE_DIR)
+        set_source_files_properties(lib/webgpu/fsr.cpp PROPERTIES
+                COMPILE_DEFINITIONS AURORA_FSR
+                INCLUDE_DIRECTORIES "${AURORA_FSR_INCLUDE_DIR}")
+    endif ()
     if (APPLE AND DAWN_ENABLE_METAL)
         find_library(AURORA_METALFX_FRAMEWORK MetalFX)
     endif ()

@@ -16,6 +16,8 @@ add_library(aurora_gx STATIC
         ${CMAKE_CURRENT_LIST_DIR}/../lib/gfx/readback/gpu.cpp
         ${CMAKE_CURRENT_LIST_DIR}/../lib/gfx/readback/readback.cpp
         ${CMAKE_CURRENT_LIST_DIR}/../lib/gfx/recording.cpp
+        ${CMAKE_CURRENT_LIST_DIR}/../lib/gfx/scene_upscale.cpp
+        ${CMAKE_CURRENT_LIST_DIR}/../lib/gx/motion.cpp
         ${CMAKE_CURRENT_LIST_DIR}/../lib/gfx/render_worker.cpp
         ${CMAKE_CURRENT_LIST_DIR}/../lib/gfx/resource_cache.cpp
         ${CMAKE_CURRENT_LIST_DIR}/../lib/gfx/dds_io.cpp

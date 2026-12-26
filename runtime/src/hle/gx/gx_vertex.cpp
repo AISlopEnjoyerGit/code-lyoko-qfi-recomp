@@ -104,6 +104,18 @@ extern "C" void GX__SetVtxDesc_8016d3a4(uint32_t a, uint32_t t) {
 }
 PPC_NATIVE_OVERRIDE_VOID(8016d3a4, GX__SetVtxDesc_8016d3a4, (uint32_t a, uint32_t t), (a, t));
 
+extern "C" void GX__SetVtxDescv_8016d608(uint32_t list) {
+    // {GXAttr, GXAttrType} pairs up to GX_VA_NULL
+    for (uint32_t p = list; p != 0; p += 8) {
+        const uint32_t attr = Memory::Read32(p);
+        if (attr >= GX_VA_MAX_ATTR) {
+            break;
+        }
+        GX__SetVtxDesc_8016d3a4(attr, Memory::Read32(p + 4));
+    }
+}
+PPC_NATIVE_OVERRIDE_VOID(8016d608, GX__SetVtxDescv_8016d608, (uint32_t list), (list));
+
 extern "C" void GX__GetVtxDesc_8016d9f0(uint32_t a, uint32_t tp) {
     const auto tables = CurrentVtxTables();
     GXAttrType type = GX_NONE;
@@ -203,6 +215,7 @@ extern "C" void GX__GetVtxAttrFmtv_8016e2b8(uint32_t vf, uint32_t la) {
     }
     Memory::Write32(p, GX_VA_NULL);
 }
+PPC_NATIVE_OVERRIDE_VOID(8016e2b8, GX__GetVtxAttrFmtv_8016e2b8, (uint32_t vf, uint32_t la), (vf, la));
 
 // ============================================================================
 // Vertex Arrays

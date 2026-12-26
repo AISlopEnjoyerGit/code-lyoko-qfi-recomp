@@ -21,6 +21,8 @@
 #include "webgpu/gpu.hpp"
 #include "webgpu/gpu_prof.hpp"
 #include "webgpu/metalfx.hpp"
+#include "webgpu/upscaler.hpp"
+#include "gfx/scene_upscale.hpp"
 #include <webgpu/webgpu_cpp.h>
 #endif
 
@@ -201,15 +203,14 @@ constexpr std::array PreferredBackendOrder{
 #ifdef DAWN_ENABLE_BACKEND_OPENGLES
     BACKEND_OPENGLES,
 #endif
-#ifdef DAWN_ENABLE_BACKEND_NULL
-    BACKEND_NULL,
-#endif
+    // not BACKEND_NULL: it draws nothing, so having no graphics is reported instead
 };
 #else
 constexpr std::array<AuroraBackend, 0> PreferredBackendOrder{};
 #endif
 
 bool g_initialFrame = false;
+bool g_started = false;
 
 constexpr const char* backend_name(AuroraBackend backend) noexcept {
   switch (backend) {
@@ -236,6 +237,7 @@ constexpr const char* backend_name(AuroraBackend backend) noexcept {
 }
 #ifdef AURORA_ENABLE_GX
 texture::ReplacementGroup g_textureReplacements;
+std::atomic<bool> g_repeatDisplay{false};
 #endif
 
 AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexcept {
@@ -300,6 +302,13 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
   if (selectedBackend != BACKEND_AUTO) {
     Log.info("Requested graphics backend: {}", backend_name(selectedBackend));
     if (window::create_window(selectedBackend)) {
+#ifdef _WIN32
+      // Loading DLSS takes NVIDIA's libraries a few seconds; do not leave the desktop empty meanwhile.
+      if (!config.startHidden) {
+        window::show_window();
+        SDL_PumpEvents();
+      }
+#endif
       if (webgpu::initialize(selectedBackend, config.allowCpuAdapter)) {
         windowCreated = true;
       } else {
@@ -325,6 +334,13 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
         continue;
       }
 
+#ifdef _WIN32
+      // Loading DLSS takes NVIDIA's libraries a few seconds; do not leave the desktop empty meanwhile.
+      if (!config.startHidden) {
+        window::show_window();
+        SDL_PumpEvents();
+      }
+#endif
       if (webgpu::initialize(selectedBackend, config.allowCpuAdapter)) {
         windowCreated = true;
         break;
@@ -372,6 +388,7 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
 #ifdef AURORA_ENABLE_GX
   g_metalfxSupported.store(webgpu::metalfx::supported(g_device, webgpu::g_backendType));
   g_metalfxStatus.store(AURORA_METALFX_DISABLED);
+  webgpu::upscaler::attach(webgpu::g_device);
   gfx::initialize();
   gx::fifo::init();
   imgui::create_context();
@@ -396,6 +413,7 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
 #endif
 
   g_initialFrame = true;
+  g_started = true;
   g_config.desiredBackend = selectedBackend;
   return {
       .backend = selectedBackend,
@@ -407,6 +425,11 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
 }
 
 void shutdown() noexcept {
+  if (!g_started) { // nothing to take down: the graphics could not be started
+    window::shutdown();
+    return;
+  }
+  g_started = false;
   video::shutdown();
   audio::shutdown();
 #ifdef AURORA_ENABLE_GX
@@ -423,7 +446,10 @@ void shutdown() noexcept {
   g_metalfxSupported.store(false);
   g_metalfxStatus.store(AURORA_METALFX_DISABLED);
   imgui::shutdown();
+  webgpu::upscaler::suspend_frame_generation();
+  gfx::scene::shutdown();
   gfx::shutdown();
+  webgpu::upscaler::shutdown();
   webgpu::shutdown();
 #endif
   gamepad::shutdown();
@@ -498,7 +524,7 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
   // A display copy (the XFB) is what reaches the screen; post-copy EFB draws must not leak in.
   webgpu::TextureWithSampler presentSource = webgpu::present_source();
   gfx::TextureHandle displayCopy;
-  if (gx::g_gxState.displayCopyProduced && gx::g_gxState.displayCopyTexture) {
+  if ((g_repeatDisplay.exchange(false) || gx::g_gxState.displayCopyProduced) && gx::g_gxState.displayCopyTexture) {
     displayCopy = gx::g_gxState.displayCopyTexture;
     presentSource.texture = displayCopy->texture;
     presentSource.view = displayCopy->sampleTextureView;
@@ -604,23 +630,31 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
               .timestampWrites = webgpu::gpu_prof::pass_writes("Present blit"),
           };
 
-          const auto pass = encoder.BeginRenderPass(&renderPassDescriptor);
           // Copy EFB -> XFB (swapchain)
-          if (brightness < 1.0f) {
-            pass.SetPipeline(webgpu::g_CopyDimmedPipeline);
-            const wgpu::Color blend{brightness, brightness, brightness, 1.0};
-            pass.SetBlendConstant(&blend);
-          } else {
-            pass.SetPipeline(webgpu::g_CopyPipeline);
+          const auto blit = [&](const wgpu::RenderPassEncoder& pass) {
+            if (brightness < 1.0f) {
+              pass.SetPipeline(webgpu::g_CopyDimmedPipeline);
+              const wgpu::Color blend{brightness, brightness, brightness, 1.0};
+              pass.SetBlendConstant(&blend);
+            } else {
+              pass.SetPipeline(webgpu::g_CopyPipeline);
+            }
+
+            pass.SetBindGroup(0, presentBindGroup, 0, nullptr);
+            set_present_viewport(pass, viewport, webgpu::g_graphicsConfig.surfaceConfiguration.width,
+                                 webgpu::g_graphicsConfig.surfaceConfiguration.height);
+
+            if (!black) {
+              pass.Draw(3);
+            }
+          };
+          const gfx::Viewport shown{viewport.left, viewport.top, viewport.width, viewport.height, 0.f, 1.f};
+          if (finalPresent && !black && gfx::scene::hudless_wanted(shown)) {
+            gfx::scene::encode_hudless(encoder, shown, blit);
           }
 
-          pass.SetBindGroup(0, presentBindGroup, 0, nullptr);
-          set_present_viewport(pass, viewport, webgpu::g_graphicsConfig.surfaceConfiguration.width,
-                               webgpu::g_graphicsConfig.surfaceConfiguration.height);
-
-          if (!black) {
-            pass.Draw(3);
-          }
+          const auto pass = encoder.BeginRenderPass(&renderPassDescriptor);
+          blit(pass);
 
           if (rmlBindGroup && rmlOverlay) {
             pass.SetPipeline(webgpu::g_CopyPremultipliedAlphaPipeline);
@@ -664,6 +698,7 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
       const auto buffer = encoder.Finish(&cmdBufDescriptor);
       {
         ZoneScopedN("Queue Submit");
+        webgpu::upscaler::before_submit();
         g_queue.Submit(1, &buffer);
       }
 
@@ -689,7 +724,10 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
 
           if (window::is_presentable()) {
             presentCallNanos = gfx::presentation::now_nanos();
+            gfx::scene::before_present();
+            webgpu::upscaler::before_present();
             status = g_surface.Present();
+            webgpu::upscaler::after_present();
             surfaceWaitNanos += gfx::presentation::now_nanos() - presentCallNanos;
           }
         }
@@ -863,6 +901,8 @@ void aurora_end_frame_gx(AuroraImguiFrame* frame) {
 }
 
 SDL_Window* aurora_get_window() { return aurora::window::get_sdl_window(); }
+
+void aurora_repeat_display() { aurora::g_repeatDisplay = true; }
 
 AuroraWindowSize aurora_get_window_size() {
   return aurora::window::get_sdl_window() != nullptr ? aurora::window::get_window_size() : AuroraWindowSize{};

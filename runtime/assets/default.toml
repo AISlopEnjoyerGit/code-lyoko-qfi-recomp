@@ -1,0 +1,45 @@
+# Code Lyoko: Quest for Infinity
+# All of it can be changed in the game: F10, Esc or both sticks pressed.
+
+[game]
+# auto (the language of Windows), en, fr, es, it
+language = "auto"
+
+[video]
+# windowed, borderless, exclusive
+display_mode = "borderless"
+window_width = 1280
+window_height = 720
+widescreen = true
+# life and points at the sides of a wide picture
+hud_in_corners = true
+# 0.0: the resolution of the window or the screen
+resolution_multiplier = 0.0
+# auto, d3d12, vulkan
+graphics_api = "auto"
+vsync = false
+# DLSS or FSR: auto (what fits the card), dlss, fsr
+upscaler = "auto"
+# quality, for FSR too: off, dlaa (full resolution), quality, balanced, performance, ultra_performance
+dlss = "off"
+# frames added between two of the game: 0 to 5, FSR 1
+dlss_frame_generation = 0
+# textures made from the player's disc
+hd_textures = false
+# true: a missing shader hides its object for a moment instead of stopping the game
+skip_unready_pipelines = false
+disable_copy_filter = true
+frame_interpolation_fps = 0
+show_fps = false
+# packs of other people: texture_replacements/ next to this file, with Dolphin's names
+texture_replacements = false
+texture_dumps = false
+
+[audio]
+volume = 1.0
+music_volume = 1.0
+muted = false
+attenuate_music_when_media_plays = false
+
+[paths]
+# dvd_root = 'D:\extracted disc'

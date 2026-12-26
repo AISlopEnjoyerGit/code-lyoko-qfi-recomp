@@ -16,6 +16,8 @@
 #include "../io.hpp"
 #include "../sqlite_utils.hpp"
 #include "../gfx/clear.hpp"
+#include "../gfx/pipeline_cache.hpp"
+#include "../gfx/scene_upscale.hpp"
 #include "../gx/pipeline.hpp"
 #include "gpu.hpp"
 
@@ -597,10 +599,10 @@ void cache_prune() {
 }
 
 static std::string shader_identity() {
-  return fmt::format("{:x}:{:x} {} | {} gx{} clear{}", g_adapterInfo.vendorID, g_adapterInfo.deviceID,
+  return fmt::format("{:x}:{:x} {} | {} gx{} clear{} catalogue{} dlss{}", g_adapterInfo.vendorID, g_adapterInfo.deviceID,
                      std::string_view{g_adapterInfo.description},
                      magic_enum::enum_name(g_graphicsConfig.surfaceConfiguration.format), gx::GXPipelineConfigVersion,
-                     gfx::clear::ClearPipelineConfigVersion);
+                     gfx::clear::ClearPipelineConfigVersion, gfx::bundled_pipeline_count(), gfx::scene::wanted());
 }
 
 bool boot_shaders_known() {

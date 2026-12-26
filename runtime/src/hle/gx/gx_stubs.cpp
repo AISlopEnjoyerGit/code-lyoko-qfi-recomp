@@ -1,3 +1,4 @@
+#include "gx_gather_redirect.h"
 #include "gx_internal.h"
 #include "gx_vtx_shadow.h"
 #include "runtime_log.h"
@@ -32,7 +33,9 @@ static void NoteGuestFifoWriter(u32 val, uint32_t sizeBytes) {
         }
     } RT_CATCH_FAIL(RT_TAG_GX, "NoteGuestFifoWriter lr read")
     const bool kirby = ::GuestRegion::Current() == ::GuestRegion::Id::Kirby;
-    const uint32_t lo = kirby ? 0x80031000u : 0x8016B000u, hi = kirby ? 0x8003A000u : 0x80174000u;
+    const bool lyoko = ::GuestRegion::Current() == ::GuestRegion::Id::Lyoko;
+    const uint32_t lo = lyoko ? 0x8012ADA4u : kirby ? 0x80031000u : 0x8016B000u;
+    const uint32_t hi = lyoko ? 0x801322ACu : kirby ? 0x8003A000u : 0x80174000u;
     // lr may be stale
     const bool sdk = lr >= lo && lr < hi;
     const bool maybe = !sdk && callee >= lo && callee < hi;
@@ -42,6 +45,10 @@ static void NoteGuestFifoWriter(u32 val, uint32_t sizeBytes) {
 }
 
 static void FifoWrite(u32 val, uint32_t sizeBytes) {
+    if (GxGatherRedirect::Active()) {
+        GxGatherRedirect::Write(val, sizeBytes);
+        return;
+    }
     if (GxVtxShadow::OnGameThread()) NoteGuestFifoWriter(val, sizeBytes);
     // A recording display list stores the write; anything else reaches the FIFO parser.
     if (GxVtxShadow::OnGameThread() && !IsDisplayListActive()) {
@@ -87,7 +94,7 @@ extern "C" void GX__DrawDone_8016eab0(CpuContext* ctx) {
     try { Memory::Write8(kGxDrawDoneFlagAddr, 0); } RT_CATCH_FAIL(RT_TAG_GX, "GX__DrawDone_8016eab0")
     GXDrawDone(); GX__FinishInterruptHandler_8016ed94();
     // kirby draw done callback
-    if (ctx && ::GuestRegion::Current() == ::GuestRegion::Id::Kirby) {
+    if (ctx && ::GuestRegion::SingleDol()) {
         uint32_t cb = 0;
         try { cb = Memory::Read32(kGxDrawDoneFlagAddr + 4u); } RT_CATCH_FAIL(RT_TAG_GX, "GX__DrawDone_8016eab0")
         if (cb) InvokeIndirectCpu(cb, ctx);

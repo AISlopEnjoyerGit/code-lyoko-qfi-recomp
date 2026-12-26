@@ -3462,7 +3462,7 @@ List<AddressRange> BuildExecutableRanges()
 }
 
 TranslationProjectConfig RequireProject() => project ?? throw new InvalidOperationException(
-    "This command requires --project <path>. See projects/kirby-suke01/recomp.yml for an example.");
+    "This command requires --project <path>. See projects/lyoko-rlkpfk/recomp.yml for an example.");
 
 int ShowHelp(string invalidCommand)
 {

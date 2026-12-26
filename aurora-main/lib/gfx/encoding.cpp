@@ -471,6 +471,7 @@ void encode_op(wgpu::CommandEncoder& cmd, FramePacket& frame, const FrameOp& op)
   case FrameOpType::RenderPass:
     if (op.renderPass != nullptr) {
       render(cmd, frame, *op.renderPass, op.index);
+      scene::after_pass(cmd, *op.renderPass);
     }
     break;
   case FrameOpType::TextureCopy:
@@ -487,6 +488,11 @@ void encode_op(wgpu::CommandEncoder& cmd, FramePacket& frame, const FrameOp& op)
   case FrameOpType::Readback:
     if (op.readbackTask != nullptr) {
       readback::gpu::encode_job(cmd, frame, op.readbackTask->job);
+    }
+    break;
+  case FrameOpType::SceneUpscale:
+    if (op.sceneTask != nullptr) {
+      scene::encode_split(cmd, frame, *op.sceneTask);
     }
     break;
   }

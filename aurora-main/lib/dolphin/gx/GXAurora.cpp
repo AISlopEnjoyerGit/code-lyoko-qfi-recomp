@@ -73,6 +73,16 @@ void AuroraGXSync() {
   aurora::gx::fifo::drain();
 }
 
+void AuroraSetSceneCamera(bool sceneCamera, const float* view) {
+  GX_WRITE_AURORA(GX_AURORA_SCENE_CAMERA);
+  GX_WRITE_U8(sceneCamera);
+  if (sceneCamera) {
+    for (int i = 0; i < 12; ++i) {
+      GX_WRITE_F32(view[i]);
+    }
+  }
+}
+
 void AuroraSetDrawsBlocking(bool blocking) {
   GX_WRITE_AURORA(GX_AURORA_SET_DRAWS_BLOCKING);
   GX_WRITE_U8(blocking);

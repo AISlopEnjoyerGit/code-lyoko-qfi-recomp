@@ -1,15 +1,43 @@
 # Third-Party Notices
 
-WiiCompiled itself is licensed under the GNU General Public License v3.0
-(see [`LICENSE`](LICENSE)). It incorporates, links against, or redistributes the third-party
-components listed below. Each remains under its own license and copyright.
+This port is licensed under the GNU General Public License v3.0 (see [`LICENSE`](LICENSE)). It incorporates, links against, or redistributes the
+third-party components listed below. Each remains under its own license and copyright. License texts are in the `licenses` folder of each release.
 
-Nothing listed here is Nintendo intellectual property. This project ships no game code, assets,
-or data of any kind - see the [README](README.md).
+Nothing listed here belongs to Nintendo or to the owners of Code Lyoko. This project ships no game code, assets, or data of any kind.
 
 ---
 
 ## Bundled in this repository
+
+### Dreambound and WiiCompiled - GPL-3.0
+
+This is a modified version of Dreambound (snapshot of 2026-12-25), the recompilation of Kirby's Return to Dream Land, itself built on WiiCompiled,
+the one of Mario Kart Wii. The first commit of this repository is the part of Dreambound it uses, unchanged; the second has the changes.
+Sources: <https://github.com/ExpansionPak/Dreambound>, <https://github.com/patchzyy/Wiicompiled>
+
+### Streamline headers - MIT
+
+Copyright (c) NVIDIA CORPORATION. `third_party/streamline`, license text at `third_party/streamline/license.txt`.
+Only the headers. NVIDIA's libraries are not redistributed: the player downloads them from NVIDIA, after accepting their license.
+Source: <https://github.com/NVIDIA-RTX/Streamline>
+
+### AMD FSR SDK headers - MIT
+
+Copyright (c) Advanced Micro Devices, Inc. `third_party/fidelityfx`, the notice is at the top of each file and the license of the whole SDK in
+`third_party/fidelityfx/LICENSE.md`. Only the headers. AMD's libraries are not redistributed: they are downloaded from AMD if the player asks for them.
+Source: <https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK>
+
+### bc7enc - MIT or public domain
+
+Copyright (c) 2018-2020 Richard Geldreich, Jr. `third_party/bc7enc`. Source: <https://github.com/richgel999/bc7enc>
+
+### Rajdhani - SIL Open Font License 1.1
+
+Copyright (c) 2014 Indian Type Foundry. The menu's font, `runtime/assets/fonts/Rajdhani-*.ttf`, license text at `runtime/assets/fonts/OFL.txt`.
+
+### Droid Sans, as Dolphin's replacement for the console's font - Apache-2.0
+
+`runtime/assets/fonts/font_western.bin` and `font_japanese.bin`, from Dolphin's `Data/Sys/GC`.
 
 ### aurora - MIT
 
@@ -152,26 +180,19 @@ included in the installer's `licenses/` folder.
 - **Zstandard** is offered under BSD-3-Clause or GPL-2.0. **This project elects BSD-3-Clause.**
   Copyright (c) Meta Platforms, Inc. and affiliates.
 
-## Bundled in the setup executable's toolkit payload
+## Bundled in the release
 
-The distributed `WiiCompiled-Setup.exe` carries a build toolkit so that translation and
-compilation can run on a machine with nothing preinstalled. These tools are redistributed
-unmodified, with their license texts, in the installer's `licenses/` folder.
+Redistributed unmodified, so that a player's PC needs nothing installed.
 
 | Component | License | Upstream |
 | --- | --- | --- |
-| llvm-mingw (Clang, LLD, libc++, libunwind, MinGW-w64 runtime) | Apache-2.0 with LLVM Exception; MinGW-w64 runtime under its own permissive terms; bundled GNU utilities under GPL-2.0-or-later or GPL-3.0-or-later | <https://github.com/mstorsjo/llvm-mingw> |
-| CMake | BSD-3-Clause | <https://cmake.org/> |
-| Ninja | Apache-2.0 | <https://ninja-build.org/> |
+| Part of llvm-mingw: Clang, LLD, libc++, libunwind, compiler-rt, MinGW-w64 headers and libraries | Apache-2.0 with LLVM Exception; MinGW-w64 runtime under its own permissive terms | <https://github.com/mstorsjo/llvm-mingw> |
 | nodtool (disc image extraction) | MIT OR Apache-2.0 | <https://github.com/encounter/nod> |
-| Microsoft Visual C++ Runtime (`vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll`) | Microsoft redistributable terms | Microsoft Visual Studio |
+| .NET 8 runtime (inside `CodeLyoko.exe`) | MIT | <https://github.com/dotnet/runtime> |
+| Real-ESRGAN ncnn Vulkan (HD textures) | MIT, with ncnn under BSD-3-Clause | <https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan> |
+| `realesr-animevideov3` model | BSD-3-Clause | <https://github.com/xinntao/Real-ESRGAN> |
+| `vcomp140.dll` | Microsoft redistributable terms | Microsoft Visual Studio |
 | `dxil.dll` | Microsoft redistributable (proprietary signing library) | Microsoft |
-
-> [!IMPORTANT]
-> The GNU utilities bundled inside llvm-mingw are GPL-licensed. Their complete corresponding source
-> is available from the upstream project linked above at its pinned version, and this project will
-> supply it on request for the exact version shipped in any given release. Windows builds use the
-> llvm-mingw release unpacked under `.tools/` (see `packaging/windows/llvm-mingw.cmake`).
 
 ---
 

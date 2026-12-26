@@ -1,4 +1,5 @@
 ﻿// gx_texture.cpp - Texture Object and TLUT Functions
+#include "lyoko_cinematics.h"
 #include "gx_internal.h"
 #include "runtime_log.h"
 
@@ -339,6 +340,9 @@ PPC_NATIVE_OVERRIDE_VOID(80170a04, GX__InitTexObjCI_80170a04, (uint32_t oa, uint
 
 extern "C" void GX__InitTexObjLOD_80170a4c(uint32_t oa, uint32_t mif, uint32_t maf, float mil, float mal, float lb, uint32_t bc, uint32_t el, uint32_t ma) {
     const float fmal = std::isfinite(mal) && mal >= 0.f ? mal : 0.f, fmil = std::isfinite(mil) && mil >= 0.f ? std::min(mil, fmal) : 0.f;
+    if (LyokoCinematics::Drawing()) {
+        mif = maf = GX_LINEAR;
+    }
     InitTexObjSplit(oa, [=] {
         std::lock_guard<std::mutex> guard(g_texObjMutex); GXTexObj* obj = GetHostTexObj(oa); TexObjMeta& meta = GetTexObjMeta(oa);
         meta.minFilter=mif; meta.magFilter=maf; meta.minLod=fmil; meta.maxLod=fmal; meta.lodBias=lb; meta.biasClamp=(bc!=0); meta.edgeLod=(el!=0); meta.maxAniso=ma;

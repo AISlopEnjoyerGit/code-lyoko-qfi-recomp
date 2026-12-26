@@ -174,7 +174,12 @@ const uint32_t kViRetraceQueueAddr      = MKW_GADDR(80386bc0); // Thread queue f
 // EGG::BaseSystem::sSystem pointer - must be non-null before post-retrace callback is valid
 const uint32_t kEggSSystemAddr = MKW_GADDR(80386F60);
 
+std::atomic<uint32_t> s_ownIntervalUs{0}; // VI_HLE_SetRetraceInterval
+
 std::chrono::microseconds IntervalForFormat(uint32_t tvFormat) {
+    if (const uint32_t own = s_ownIntervalUs.load(std::memory_order_relaxed); own != 0) {
+        return std::chrono::microseconds(own);
+    }
     // NTSC-ish defaults to 60 Hz; PAL uses 50 Hz.
     return tvFormat == 1 ? 20000us : 16666us;
 }
@@ -367,7 +372,7 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
             // Guard: only invoke callback if sSystem is initialized
             // The callback dereferences sSystem which must be non-null
             // kirby: plain sdk callback
-            const bool noEgg = ::GuestRegion::Current() == ::GuestRegion::Id::Kirby;
+            const bool noEgg = ::GuestRegion::SingleDol();
             uint32_t sSystemPtr = noEgg ? 1u : Memory::Read32(kEggSSystemAddr);
             if (sSystemPtr != 0) {
                 InvokeIndirectCpu(postCb, ctx);
@@ -593,6 +598,13 @@ void HoldForLateTickStart(uint32_t retracesElapsed) {
 // Single owner of the Aurora frame presentation sequence: seals the active frame, optionally paces the
 // producer to the VI retrace boundary, and pre-warms the next frame. Paced from GXCopyDisp; unpaced for
 // the retrace-context black/boot present path in AdvanceRetrace.
+void VI_HLE_SetRetraceInterval(uint32_t microseconds) {
+    s_ownIntervalUs.store(microseconds, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(g_viMutex);
+    g_vi.retraceInterval = IntervalForFormat(g_vi.tvFormat);
+    g_vi.pendingRetraceInterval = IntervalForFormat(g_vi.pendingTvFormat);
+}
+
 void VI_HLE_SetLateTickStart(bool enabled) { s_lateTickStart.store(enabled, std::memory_order_relaxed); }
 
 void VI_HLE_NoteDrawThread() { s_drawThread.store(CurrentGuestThread(), std::memory_order_relaxed); }
@@ -709,6 +721,19 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
         std::lock_guard<std::mutex> lock(g_viMutex);
         g_vi.hasValidXfb = false;
         g_vi.readyXfb = 0;
+    }
+    // The menu pauses the game: guest time stands still between two frames while it draws itself.
+    while (GuestClock::Deterministic() && settings_overlay::MenuOpen()) {
+        const auto next = Clock::now() + std::chrono::milliseconds(8);
+        UpdateAuroraAndProcessEvents();
+        if (BeginAuroraFrame()) {
+            settings_overlay::Draw();
+            aurora_repeat_display();
+            aurora_set_present_schedule(0, 0);
+            EndAuroraFrame();
+        }
+        settings_overlay::AdvancePresentedFrame();
+        std::this_thread::sleep_until(next);
     }
     // Pre-warm the next frame so subsequent GX work has a valid frame context.
     {
@@ -837,7 +862,9 @@ PPC_NATIVE_OVERRIDE_VOID(801BAD38, VIGetDTVStatus_HLE_801bad38, (CpuContext* ctx
 // VISEL: no dtv cable
 bool VI_HLE_MmioRead16(uint32_t address, uint16_t& value)
 {
-    if (address != 0xCC00206Eu) return false;
+    // 206E: DTV status; 206C/2002: pixel clock and display control, read by VIGetScanMode
+    // (zero in both is plain interlaced output).
+    if (address != 0xCC00206Eu && address != 0xCC00206Cu && address != 0xCC002002u) return false;
     value = 0;
     return true;
 }

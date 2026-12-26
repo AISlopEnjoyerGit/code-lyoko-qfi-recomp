@@ -6,6 +6,7 @@
 #include "runtime_log.h"
 #include "system_bridge.h"
 
+#include "host_exit.h"
 #include <cstdlib>
 #include <cstdio>
 #include <filesystem>
@@ -47,7 +48,7 @@ inline std::optional<std::filesystem::path> ExistingDirectory(const std::filesys
     SetRuntimeExitCode(EXIT_FAILURE);
     ShowRuntimeFatalPopup("NAND initialization failed", details);
     MarkFatalErrorReported();
-    std::exit(EXIT_FAILURE);
+    HostExit::Exit(EXIT_FAILURE);
 }
 
 inline std::filesystem::path ResolveConfiguredPath(const std::string& value) {

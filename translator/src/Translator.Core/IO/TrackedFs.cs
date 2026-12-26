@@ -74,7 +74,7 @@ public static class TrackedFs
         {
             try
             {
-                var hash = SHA256.HashData(stream);
+                var hash = Translator.Core.Sha256.HashData(stream);
                 stream.Seek(0, SeekOrigin.Begin);
                 recorder.OnReadHash(path, hash);
             }
@@ -94,7 +94,7 @@ public static class TrackedFs
         if (_recorder is { } recorder && recorder.WantsContent(path))
         {
             using var stream = File.OpenRead(path);
-            recorder.OnReadHash(path, SHA256.HashData(stream));
+            recorder.OnReadHash(path, Translator.Core.Sha256.HashData(stream));
         }
         return length;
     }
@@ -194,7 +194,7 @@ public static class TrackedFs
         if (_recorder is { } recorder && recorder.WantsContent(sourceFileName))
         {
             using var stream = File.OpenRead(sourceFileName);
-            recorder.OnReadHash(sourceFileName, SHA256.HashData(stream));
+            recorder.OnReadHash(sourceFileName, Translator.Core.Sha256.HashData(stream));
         }
         File.Copy(sourceFileName, destFileName, overwrite);
         _recorder?.OnWrite(destFileName);

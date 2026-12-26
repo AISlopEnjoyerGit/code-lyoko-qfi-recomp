@@ -1,4 +1,5 @@
 #include "gpu.hpp"
+#include "upscaler.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -775,6 +776,7 @@ static bool release_surface_locked() noexcept {
   if (!g_surface) {
     return false;
   }
+  upscaler::suspend_frame_generation();
   g_surface.Unconfigure();
   g_surface = {};
   return true;
@@ -819,6 +821,9 @@ static bool create_surface() {
 }
 
 bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
+  if (auroraBackend == BACKEND_D3D12 || auroraBackend == BACKEND_AUTO) {
+    upscaler::prepare();
+  }
   if (!g_instance) {
     Log.info("Creating WebGPU instance");
     const std::array requiredInstanceFeatures{
@@ -986,6 +991,13 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
         g_adapter.HasFeature(wgpu::FeatureName::SharedFenceMTLSharedEvent)) {
       requiredFeatures.push_back(wgpu::FeatureName::SharedTextureMemoryIOSurface);
       requiredFeatures.push_back(wgpu::FeatureName::SharedFenceMTLSharedEvent);
+    }
+
+    for (const auto feature : {wgpu::FeatureName::SharedTextureMemoryD3D12Resource,
+                               wgpu::FeatureName::SharedFenceDXGISharedHandle}) {
+      if (g_backendType == wgpu::BackendType::D3D12 && g_adapter.HasFeature(feature)) {
+        requiredFeatures.push_back(feature);
+      }
     }
 
     g_hasCoreFeatures = false;

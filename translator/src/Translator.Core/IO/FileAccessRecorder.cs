@@ -78,7 +78,7 @@ public sealed class FileAccessRecorder
     public void OnRead(string path, ReadOnlySpan<byte> content)
     {
         if (!WantsContent(path)) return;
-        OnReadHash(path, SHA256.HashData(content));
+        OnReadHash(path, Translator.Core.Sha256.HashData(content));
     }
 
     public void OnReadHash(string path, byte[] sha256)

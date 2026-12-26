@@ -73,6 +73,7 @@ std::atomic_bool g_nativeResizePending = false;
 std::mutex g_pendingSurfaceMutex;
 std::optional<AuroraWindowSize> g_pendingSwapchainSize;
 std::atomic_bool g_pendingSurfaceRefresh = false;
+std::atomic_bool g_pendingSurfaceRecreation = false;
 std::atomic<AuroraDisplayMode> g_displayMode{AURORA_DISPLAY_MODE_WINDOWED};
 std::atomic_uint64_t g_refreshPeriodNanos = 0;
 #if defined(SDL_PLATFORM_ANDROID)
@@ -300,8 +301,9 @@ void apply_pending_surface_changes() noexcept {
   if (size) {
     webgpu::resize_swapchain(size->fb_width, size->fb_height, size->native_fb_width, size->native_fb_height);
   }
-  if (g_pendingSurfaceRefresh.exchange(false, std::memory_order_acq_rel)) {
-    webgpu::refresh_surface(false);
+  const bool recreate = g_pendingSurfaceRecreation.exchange(false, std::memory_order_acq_rel);
+  if (g_pendingSurfaceRefresh.exchange(false, std::memory_order_acq_rel) || recreate) {
+    webgpu::refresh_surface(recreate);
   }
 #endif
 }
@@ -510,6 +512,8 @@ void process_event(SDL_Event& event) {
     } else if (event.type == g_sdlCustomEventsStart + CustomEvent::RefreshSurface) {
       // Refresh surface (vsync changed)
       g_pendingSurfaceRefresh.store(true, std::memory_order_release);
+    } else if (event.type == g_sdlCustomEventsStart + CustomEvent::RecreateSurface) {
+      g_pendingSurfaceRecreation.store(true, std::memory_order_release);
     }
     break;
   }
@@ -748,6 +752,22 @@ AuroraWindowSize get_window_size() {
                                      static_cast<float>(fb_w) / static_cast<float>(fb_h));
     fb_w = scaledW;
     fb_h = scaledH;
+  }
+  if (g_frameBufferScale <= 0.f && !g_forceAspect169.load(std::memory_order_acquire) && baseW > 0 && baseH > 0) {
+    // Automatic size: one pixel of the picture per pixel of the window. The game may show only part of
+    // the EFB (Lyoko: 448 of 528 lines), and then the EFB has to be larger than the window.
+    const auto [visibleW, visibleH] = vi::visible_fb_size();
+    float pictureW = static_cast<float>(native_fb_w);
+    float pictureH = static_cast<float>(native_fb_h);
+    float aspect = 0.f;
+    if (g_frameBufferAspectFit.load(std::memory_order_acquire) && get_present_aspect_ratio(aspect) && aspect > 0.f) {
+      pictureW = std::min(pictureW, pictureH * aspect);
+      pictureH = std::min(pictureH, pictureW / aspect);
+    }
+    if (visibleW > 0 && visibleH > 0 && visibleW <= baseW && visibleH <= baseH && visibleH * 2 > baseH) {
+      fb_w = std::max(static_cast<int>(baseW), static_cast<int>(std::lround(pictureW * static_cast<float>(baseW) / static_cast<float>(visibleW))));
+      fb_h = std::max(static_cast<int>(baseH), static_cast<int>(std::lround(pictureH * static_cast<float>(baseH) / static_cast<float>(visibleH))));
+    }
   }
 
   const float scale = SDL_GetWindowDisplayScale(g_window);

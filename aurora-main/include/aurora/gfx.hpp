@@ -15,6 +15,7 @@ inline constexpr uint32_t SceneColorAttachmentIndex = 0;
 enum class ColorAttachmentSemantic : uint8_t {
   SceneColor,
   Normal,
+  Motion,
   Auxiliary,
 };
 
@@ -190,6 +191,8 @@ bool is_offscreen() noexcept;
 
 /// Increments on aurora_end_frame.
 uint32_t current_frame() noexcept;
+// Whether the frame being recorded was asked for with aurora_dump_next_frame().
+bool dumping_frame() noexcept;
 
 /// Blocks until the render worker has drained its queue. After this returns,
 /// no draw callback is executing or queued to execute; used before unloading

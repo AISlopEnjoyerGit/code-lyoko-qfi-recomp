@@ -1,3 +1,4 @@
+#include "../../gfx/scene_upscale.hpp"
 #include "gx.hpp"
 #include "__gx.h"
 
@@ -117,6 +118,7 @@ u16 sDispCopySrcHeight = 0;
 
 namespace aurora::gx {
 void copy_disp(GXBool clear, u32 copyControl) noexcept {
+  gfx::scene::close();
   const u32 src0 = g_gxState.bpRegCache[0x49];
   const u32 src1 = g_gxState.bpRegCache[0x4A];
   const gfx::ClipRect src{
@@ -130,7 +132,12 @@ void copy_disp(GXBool clear, u32 copyControl) noexcept {
   const u32 iScale = g_gxState.bpRegValid.test(0x4E) ? g_gxState.bpRegCache[0x4E] & 0x1ffu : 256u;
   const u32 logicalDstHeight = num_xfb_lines(static_cast<u16>(src.height), iScale);
   const auto rect = map_logical_scissor(src);
-  const auto [dstWidth, dstHeight] = scale_copy_dst(std::max<u32>(logicalDstWidth, 1), std::max<u32>(logicalDstHeight, 1));
+  // Only presentation reads this copy, and it scales to the window: scaling the lines to the TV here as well would
+  // resample the picture twice.
+  static_cast<void>(logicalDstWidth);
+  static_cast<void>(logicalDstHeight);
+  const auto dstWidth = static_cast<u32>(std::max(rect.width, 1));
+  const auto dstHeight = static_cast<u32>(std::max(rect.height, 1));
 
   auto& texture = g_gxState.displayCopyTexture;
   if (!texture || texture->size.width != dstWidth || texture->size.height != dstHeight) {
@@ -156,7 +163,12 @@ void copy_disp(GXBool clear, u32 copyControl) noexcept {
 }
 
 void copy_tex(const void* dest, GXBool clear, u32 copyControl) noexcept {
+  gfx::scene::close();
   const auto rect = map_logical_scissor(g_gxState.texCopySrc);
+  if (gfx::dumping_frame()) {
+    Module{"aurora::gx"}.info("DUMP copy tex fmt {:x} src {},{} {}x{} dst {}x{} clear {}", static_cast<u32>(g_gxState.texCopyFmt), rect.x,
+                              rect.y, rect.width, rect.height, g_gxState.texCopyDstWidth, g_gxState.texCopyDstHeight, clear != 0);
+  }
   const auto [dstWidth, dstHeight] = scale_copy_dst(g_gxState.texCopyDstWidth, g_gxState.texCopyDstHeight);
   const auto texCopyFmt = g_gxState.texCopyFmt;
   const auto copy = texture::resolve_copy_texture({
@@ -174,6 +186,13 @@ void copy_tex(const void* dest, GXBool clear, u32 copyControl) noexcept {
   const auto clearAlpha = clear && g_gxState.alphaUpdate && efb_has_alpha(g_gxState.pixelFmt);
   const auto clearDepth = clear && g_gxState.depthUpdate;
   const auto src = g_gxState.texCopySrc;
+  auto filter = copy_filter_taps();
+  if (g_config.disableCopyFilter && !is_depth_format(texCopyFmt) &&
+      static_cast<int32_t>(g_gxState.texCopyDstHeight) >= src.height) {
+    // Not made smaller: the game keeps a part of the picture here to put it back after using that corner of the EFB to
+    // blur its glow. The TV filter would leave that part, with the HUD in it, blurred by a line of the original height.
+    filter = {0, filter[0] + filter[1] + filter[2], 0};
+  }
   const auto [fbWidth, fbHeight] = logical_fb_size();
   const bool smallCopy = static_cast<u64>(std::max(src.width, 0)) * std::max(src.height, 0) * SmallCopyAreaDivisor <=
                          static_cast<u64>(fbWidth) * fbHeight;
@@ -182,7 +201,7 @@ void copy_tex(const void* dest, GXBool clear, u32 copyControl) noexcept {
   gfx::resolve_pass_into(copy.handle, rect, clearColor, clearAlpha, clearDepth, g_gxState.clearColor,
                          clear_depth_value(), texCopyFmt, g_gxState.pixelFmt,
                          {
-                             .copyFilter = copy_filter_taps(),
+                             .copyFilter = filter,
                              .copyFilterRowStride = static_cast<float>(rect.height) / std::max(src.height, 1),
                              .clampTop = (copyControl & GX_CLAMP_TOP) != 0,
                              .clampBottom = (copyControl & GX_CLAMP_BOTTOM) != 0,

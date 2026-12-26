@@ -1,3 +1,4 @@
+#include "gx_gather_redirect.h"
 #include "gx_internal.h"
 #include "gx_stream_common.h"
 #include "gx_cp_decode.h"
@@ -937,6 +938,10 @@ static void FifoWriteBurstImpl(const uint8_t* data, uint32_t sizeBytes);
 
 extern "C" void GX_HLE_FIFO_WriteBurst(const uint8_t* data, uint32_t sizeBytes) {
     if (data == nullptr || sizeBytes == 0) {
+        return;
+    }
+    if (GxGatherRedirect::Active()) {
+        GxGatherRedirect::WriteBurst(data, sizeBytes);
         return;
     }
     // A recording display list stores the burst; anything else reaches the FIFO parser.

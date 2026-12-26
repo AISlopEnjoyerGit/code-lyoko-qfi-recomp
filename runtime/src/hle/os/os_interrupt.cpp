@@ -1,6 +1,8 @@
 // Interrupt masking/dispatch plus the EXI/IPC hardware stubs that hang off it.
 
 #include "savestate.h"
+#include "guest_clock.h"
+#include <chrono>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -88,6 +90,34 @@ extern "C" int32_t OS__EnableInterrupts_801a65c0()
     const bool prev = g_interrupts_enabled.exchange(true);
     UpdateCurrentContextInterruptFlag(true);
     return prev ? 1 : 0;
+}
+
+// Runs the VI, alarm/IPC and audio interrupts that came due since the last call, at most once
+// per millisecond. Thread switches stay deferred to the guest's next scheduling point.
+extern "C" void OS_HLE_DeliverPendingInterrupts(CpuContext* cpu)
+{
+    static thread_local bool delivering = false;
+    static thread_local GuestClock::Clock::time_point next{};
+    if (delivering || cpu == nullptr) {
+        return;
+    }
+    // The deterministic clock only moves when the guest waits; a spin loop is a wait.
+    GuestClock::Nudge();
+    const auto now = GuestClock::Now();
+    constexpr auto kInterval = std::chrono::milliseconds(1);
+    if ((now < next && next - now <= kInterval) || VI_HLE_IsAdvancingRetrace()) {
+        return;
+    }
+    next = now + kInterval;
+
+    struct Guard {
+        Guard() { delivering = true; }
+        ~Guard() { delivering = false; }
+    } guard;
+    CpuContextScope scope(cpu);
+    VI_HLE_ProcessRetracesDeferred(8);
+    OS_HLE_ProcessAlarmsDeferred(8);
+    Audio_HLE_PollDeferred();
 }
 
 bool OS_HLE_InterruptsEnabled() noexcept

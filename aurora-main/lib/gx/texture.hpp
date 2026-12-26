@@ -33,7 +33,8 @@ namespace texture {
 constexpr uint64_t ContentCacheBudgetBytes = 128ull * 1024ull * 1024ull;
 constexpr uint64_t ObjectCacheIdleFrames = 600;
 constexpr bool AsyncTextureReplacements = true;
-constexpr uint32_t ReplacementThumbnailDim = 64;
+// 0: the original stays until the replacement is loaded; a thumbnail is coarser than it
+constexpr uint32_t ReplacementThumbnailDim = 0;
 constexpr uint64_t ReplacementPublishBudgetBytes = 12ull * 1024ull * 1024ull;
 
 size_t texture_source_size(u32 format, u32 width, u32 height, u32 mipCount) noexcept;

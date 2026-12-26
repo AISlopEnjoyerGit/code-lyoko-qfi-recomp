@@ -996,7 +996,7 @@ bool is_new_shader(gfx::ShaderRef hash) {
 } // namespace
 
 std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlphaMode,
-                                uint32_t normalAttachment) noexcept {
+                                uint32_t normalAttachment, uint32_t motionAttachment) noexcept {
   ZoneScoped;
   const auto hash = xxh3_hash(dstAlphaMode, xxh3_hash(normalAttachment, xxh3_hash(config)));
   const auto info = build_shader_info(config);
@@ -1207,6 +1207,37 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
   if ((useNormalTarget && !info.lightingEnabled) || EnableNormalVisualization) {
     vtxOutAttrs += fmt::format("\n    @location({}) mv_nrm: vec3f,", vtxOutIdx++);
     vtxXfrAttrsPre += "\n    out.mv_nrm = mv_nrm;";
+  }
+
+  if (motionAttachment != UINT32_MAX) {
+    vtxOutAttrs += fmt::format("\n    @location({}) motion_cur: vec3f,\n    @location({}) motion_prev: vec3f,", vtxOutIdx,
+                               vtxOutIdx + 1);
+    vtxOutIdx += 2;
+    const auto positionType = config.attrs[GX_VA_POS].attrType;
+    if (config.lineMode == 0) {
+      // Layout of the block: motion::record_draw
+      std::string position{vtx_attr(config, GX_VA_POS)};
+      if (positionType == GX_INDEX8 || positionType == GX_INDEX16) {
+        position = attr_load(config, GX_VA_POS, vidxAttr);
+        const auto start = imm_array_start(GX_VA_POS);
+        for (size_t at = position.find(start); at != std::string::npos; at = position.find(start, at)) {
+          position.replace(at, start.size(), "motion_positions");
+        }
+      }
+      vtxXfrAttrsPre += fmt::format(
+          "\n    let motion_base = imm.motion_base;"
+          "\n    let motion_jitter = bitcast<vec2f>(vec2u(abuf[motion_base], abuf[motion_base + 1u]));"
+          "\n    let motion_positions = abuf[motion_base + 2u];"
+          "\n    let motion_rows = motion_base + 4u + min(in_pnmtxidx, {}u) * abuf[motion_base + 3u];"
+          "\n    let motion_pos = vec4f({}, 1.0);"
+          "\n    out.motion_prev = vec3f(dot(motion_row(motion_rows), motion_pos),"
+          "\n                            dot(motion_row(motion_rows + 4u), motion_pos),"
+          "\n                            dot(motion_row(motion_rows + 8u), motion_pos));"
+          "\n    out.motion_cur = vec3f(out.pos.xy - motion_jitter * out.pos.w, out.pos.w);",
+          MaxPnMtx - 1, position);
+    } else {
+      vtxXfrAttrsPre += "\n    out.motion_cur = vec3f(out.pos.xy, out.pos.w);\n    out.motion_prev = out.motion_cur;";
+    }
   }
 
   uniBufAttrs += "\n    proj: mat4x4f,";
@@ -1896,6 +1927,22 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
     fragmentReturn += "\n    return out;";
   }
 
+  if (motionAttachment != UINT32_MAX) {
+    fragmentOutput = fmt::format(
+        "\nstruct FragmentOutput {{\n"
+        "    @location(0) color: vec4f,\n"
+        "    @location({}) motion: vec2f,\n"
+        "}};\n",
+        motionAttachment);
+    fragmentOutputType = "FragmentOutput"sv;
+    fragmentReturn =
+        "\n    var out: FragmentOutput;\n    out.color = prev;"
+        "\n    if (in.motion_prev.z > 0.0 && in.motion_cur.z > 0.0) {"
+        "\n        out.motion = (in.motion_prev.xy / in.motion_prev.z - in.motion_cur.xy / in.motion_cur.z) * vec2f(0.5, -0.5);"
+        "\n    }"
+        "\n    return out;";
+  }
+
   if (dstAlphaMode == DstAlphaMode::DualSource) {
     fragmentOutput =
         "\nstruct FragmentOutput {\n"
@@ -2148,6 +2195,10 @@ fn fetch_s8_4(p: ptr<storage, array<u32>>, byte_off: u32, frac: u32, le: bool) -
   return vec4f(v) / f32(1u << frac);
 }}
 
+fn motion_row(at: u32) -> vec4f {{
+  return bitcast<vec4f>(vec4u(abuf[at], abuf[at + 1u], abuf[at + 2u], abuf[at + 3u]));
+}}
+
 fn fetch_u16_1(p: ptr<storage, array<u32>>, byte_off: u32, frac: u32, le: bool) -> f32 {{
   let v = raw_fetch_u16_1(p, byte_off, le);
   return f32(v) / f32(1u << frac);
@@ -2270,7 +2321,7 @@ struct Immediate {{
     vtx_start: u32,
     current_pnmtx: u32,
     fog_range_base: u32,
-    _pad: u32,
+    motion_base: u32,
     array_start0: vec4u,
     array_start1: vec4u,
     array_start2: vec4u,
@@ -2332,18 +2383,23 @@ wgpu::ShaderModule build_shader(const ShaderConfig& config, const gfx::RenderTar
                                 DstAlphaMode dstAlphaMode) noexcept {
   ZoneScoped;
   uint32_t normalAttachment = UINT32_MAX;
+  uint32_t motionAttachment = UINT32_MAX;
   for (uint32_t i = 0; i < layout.colorAttachmentCount; ++i) {
     if (layout.colorAttachments[i].semantic == gfx::ColorAttachmentSemantic::Normal) {
       normalAttachment = i;
+    } else if (layout.colorAttachments[i].semantic == gfx::ColorAttachmentSemantic::Motion) {
+      motionAttachment = i;
     }
   }
   // Use the complete configuration as the key, including collision-safe equality.
   std::string key(reinterpret_cast<const char*>(&config), sizeof(config));
   key.append(reinterpret_cast<const char*>(&normalAttachment), sizeof(normalAttachment));
+  key.append(reinterpret_cast<const char*>(&motionAttachment), sizeof(motionAttachment));
   key.append(reinterpret_cast<const char*>(&dstAlphaMode), sizeof(dstAlphaMode));
   const auto shared = shaderModules.get_or_create(key, [&] {
-    const auto shaderSource = build_shader_source(config, dstAlphaMode, normalAttachment);
-    const auto hash = xxh3_hash(dstAlphaMode, xxh3_hash(normalAttachment, xxh3_hash(config)));
+    const auto shaderSource = build_shader_source(config, dstAlphaMode, normalAttachment, motionAttachment);
+    const auto hash =
+        xxh3_hash(motionAttachment, xxh3_hash(dstAlphaMode, xxh3_hash(normalAttachment, xxh3_hash(config))));
     wgpu::ShaderSourceWGSL wgslDescriptor{};
     wgslDescriptor.code = shaderSource.c_str();
     const auto label = fmt::format("GX Shader {:x}", hash);

@@ -102,6 +102,9 @@ extern "C" {
 /** Sets whether subsequent draws wait for pipeline compilation. Followed by a u8 boolean. */
 #define GX_AURORA_SET_DRAWS_BLOCKING 0x0042
 
+/** Whether the projection just loaded is the 3D camera. Followed by a u8 boolean and, if set, the 3x4 view matrix. */
+#define GX_AURORA_SCENE_CAMERA 0x0044
+
 /** Revalidates cached texture and TLUT sources against guest memory on next use. No payload. */
 #define GX_AURORA_INVALIDATE_TEX_ALL 0x0043
 
@@ -201,6 +204,12 @@ void AuroraGXSync(void);
  * Defaults to false ("async pipelines"). Applies to all future draws.
  */
 void AuroraSetDrawsBlocking(bool blocking);
+
+/**
+ * Tells whether the projection just set is the 3D camera of the game, with its view matrix (3x4, row by row).
+ * The scene drawn with it is what DLSS upscales.
+ */
+void AuroraSetSceneCamera(bool sceneCamera, const float* view);
 
 /**
  * Sets the actual render viewport in native framebuffer coordinates.

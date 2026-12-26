@@ -1,17 +1,21 @@
 #include "input_replay.h"
 
+#include "audio_backend.h"
 #include "frame_input.h"
 #include "guest_clock.h"
 #include "guest_abi/guest_region.h"
 #include "nand_path.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
+#include <aurora/gfx.h>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <mutex>
 #include <sstream>
@@ -36,6 +40,7 @@ struct Event {
 };
 
 enum class Mode { Off, Record, Replay };
+bool g_smoothCinematics = false; // of the replay
 
 std::mutex g_mutex;
 Mode g_mode = Mode::Off;
@@ -45,6 +50,10 @@ uint32_t g_frame = 0;
 std::array<FrameInput::Input, FrameInput::kSlots> g_last{};
 bool g_haveLast = false;
 std::vector<Event> g_events;
+// frames a test script wants to photograph: real time around them, and a log line to sync on
+std::vector<uint32_t> g_shots;
+size_t g_nextShot = 0;
+constexpr uint32_t kShotHold = 40;
 size_t g_next = 0;
 uint32_t g_lastFrame = 0;
 std::array<FrameInput::Input, FrameInput::kSlots> g_cur{};
@@ -111,12 +120,13 @@ void SetEnv(const char* name, const std::string& value) {
 void WriteInput(uint32_t frame, size_t slot, const FrameInput::Input& in) {
     g_out << "i " << frame << ' ' << slot << ' ' << std::hex << in.buttons << std::dec << ' '
           << int(in.present) << ' ' << int(in.shake) << ' ' << int(in.pointer) << ' ' << in.pointerX << ' '
-          << in.pointerY << '\n';
+          << in.pointerY << ' ' << int(in.stickX) << ' ' << int(in.stickY) << ' ' << int(in.roll) << '\n';
 }
 
 bool Same(const FrameInput::Input& a, const FrameInput::Input& b) {
     return a.buttons == b.buttons && a.present == b.present && a.shake == b.shake && a.pointer == b.pointer &&
-           a.pointerX == b.pointerX && a.pointerY == b.pointerY;
+           a.pointerX == b.pointerX && a.pointerY == b.pointerY && a.stickX == b.stickX && a.stickY == b.stickY &&
+           a.roll == b.roll;
 }
 
 // windows recordings end lines with \r\n
@@ -150,6 +160,7 @@ void StartRecording(const fs::path& logDir) {
     g_out << kMagic << '\n';
     g_out << "build " << Build() << '\n';
     g_out << "game " << ::GuestRegion::CurrentFacts().gameId << '\n';
+    g_out << "cinematics 50\n";
     const fs::path root = RuntimeNandPath::DiscoverNandRootPath();
     std::error_code ec;
     size_t files = 0;
@@ -197,6 +208,14 @@ void StartReplay(const fs::path& logDir, const std::string& replayPath, double s
             if (!s || e.slot >= FrameInput::kSlots) {
                 continue;
             }
+            // absent from recordings made before the emulated nunchuk
+            if (int sx = 0, sy = 0; s >> sx >> sy) {
+                e.input.stickX = static_cast<int8_t>(sx);
+                e.input.stickY = static_cast<int8_t>(sy);
+                if (int roll = 0; s >> roll) {
+                    e.input.roll = static_cast<int8_t>(roll);
+                }
+            }
             e.input.buttons = static_cast<uint16_t>(buttons);
             e.input.present = static_cast<uint8_t>(present);
             e.input.shake = static_cast<uint8_t>(shake);
@@ -208,6 +227,12 @@ void StartReplay(const fs::path& logDir, const std::string& replayPath, double s
         } else if (tag == "f") {
             uint32_t frame = 0;
             if (s >> frame) {
+                g_lastFrame = std::max(g_lastFrame, frame);
+            }
+        } else if (tag == "s") {
+            uint32_t frame = 0;
+            if (s >> frame) {
+                g_shots.push_back(frame);
                 g_lastFrame = std::max(g_lastFrame, frame);
             }
         } else if (tag == "nand") {
@@ -223,6 +248,8 @@ void StartReplay(const fs::path& logDir, const std::string& replayPath, double s
             std::ofstream f(out, std::ios::binary | std::ios::trunc);
             f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
             ++files;
+        } else if (tag == "cinematics") {
+            g_smoothCinematics = true;
         } else if (tag == "build") {
             s >> g_wantBuild;
         } else if (tag == "mods") {
@@ -279,10 +306,54 @@ void BeforeHooks() {
     if (g_mode != Mode::Replay || g_handedBack) {
         return;
     }
-    if (!g_slowed && g_speed != 1.0 && g_frame + kRealTimeTail >= g_lastFrame) {
+    // LYOKO_SCENE_DUMP=frame:count
+    static uint32_t sceneFrame = 0, sceneCount = 0;
+    static const bool sceneDump = [] {
+        const char* value = std::getenv("LYOKO_SCENE_DUMP");
+        return value != nullptr && std::sscanf(value, "%u:%u", &sceneFrame, &sceneCount) == 2;
+    }();
+    if (sceneDump && g_frame == sceneFrame) {
+        aurora_dump_scenes(sceneCount);
+    }
+    // LYOKO_LOG_LONG=ms: input frames that took longer, to look at what was on screen
+    static const double logLong = [] {
+        const char* value = std::getenv("LYOKO_LOG_LONG");
+        return value != nullptr ? std::atof(value) : 0.0;
+    }();
+    if (logLong > 0.0) {
+        static auto last = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now();
+        const double ms = std::chrono::duration<double, std::milli>(now - last).count();
+        last = now;
+        if (ms > logLong) {
+            RT_LOG(RT_TAG_RUNTIME) << "[replay] long frame " << g_frame << ": " << static_cast<int>(ms) << " ms" << std::endl;
+        }
+    }
+    // LYOKO_REALTIME_FROM=frame: fast up to there, for tests of what is shown on screen
+    static const uint32_t realTimeFrom = [] {
+        const char* value = std::getenv("LYOKO_REALTIME_FROM");
+        return value != nullptr ? static_cast<uint32_t>(std::strtoul(value, nullptr, 10)) : UINT32_MAX;
+    }();
+    if (!g_slowed && g_speed != 1.0 && (g_frame >= realTimeFrom || g_frame + kRealTimeTail >= g_lastFrame)) {
         g_slowed = true;
-        GuestClock::SetSpeed(1.0);
+        AudioBackend::Instance().Drain();
+        const char* pace = std::getenv("LYOKO_REALTIME_SPEED"); // 0.5: half as many pictures per second
+        GuestClock::SetSpeed(pace != nullptr ? std::atof(pace) : 1.0);
         RT_LOG(RT_TAG_RUNTIME) << "[replay] real time from frame " << g_frame << std::endl;
+    }
+    if (g_nextShot < g_shots.size() && !g_slowed) {
+        const uint32_t shot = g_shots[g_nextShot];
+        if (g_frame + 4 == shot) {
+            GuestClock::SetSpeed(1.0);
+        } else if (g_frame == shot) {
+            RT_LOG(RT_TAG_RUNTIME) << "[replay] shot " << shot << std::endl;
+            if (const char* dump = std::getenv("LYOKO_GX_DUMP"); dump != nullptr && (std::strcmp(dump, "all") == 0 || std::strtoul(dump, nullptr, 10) == shot)) {
+                aurora_dump_next_frame();
+            }
+        } else if (g_frame == shot + kShotHold) {
+            GuestClock::SetSpeed(g_speed);
+            ++g_nextShot;
+        }
     }
     if (g_frame > g_lastFrame) {
         g_handedBack = true;
@@ -341,6 +412,11 @@ void Flush() {
 
 bool Replaying() {
     return g_mode == Mode::Replay;
+}
+
+bool SmoothCinematics() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_mode != Mode::Replay || g_smoothCinematics;
 }
 
 fs::path RecordingPath() {

@@ -181,6 +181,8 @@ void aurora_wait_for_frame_worker();
 bool aurora_wait_for_frame_worker_for(uint32_t timeoutMicros);
 // Absolute schedule for the next frame, on steady_clock: baseNanos anchors the group and
 // intervalNanos is the period, so slot k of N+1 presents at base + k*interval/(N+1). Zeros clear it.
+/* The frame being recorded shows the previous picture again, with the new overlay on top. */
+void aurora_repeat_display(void);
 void aurora_set_present_schedule(uint64_t baseNanos, uint64_t intervalNanos);
 // Reports whether the frame about to be ended met its display boundary. Interpolation sizes its
 // slot group from this, backing off after misses. Only paced presents may report.

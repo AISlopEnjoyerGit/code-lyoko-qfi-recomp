@@ -39,10 +39,10 @@ public static class RuntimeNativeIndexFile
                      .OrderBy(static item => item.Relative, StringComparer.Ordinal))
         {
             using var stream = TrackedFs.OpenRead(path);
-            manifest.Append(Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant())
+            manifest.Append(Convert.ToHexString(Translator.Core.Sha256.HashData(stream)).ToLowerInvariant())
                 .Append("  ").Append(relative).Append('\n');
         }
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(manifest.ToString()))).ToLowerInvariant();
+        return Convert.ToHexString(Translator.Core.Sha256.HashData(Encoding.UTF8.GetBytes(manifest.ToString()))).ToLowerInvariant();
     }
 
     public static byte[] Serialize(RuntimeNativeIndex index, string sourceDigest)

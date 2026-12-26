@@ -325,6 +325,20 @@ extern "C" void AIStartDMA_80124048()
 
 PPC_NATIVE_OVERRIDE_VOID(80124048, AIStartDMA_80124048, (), ());
 
+// Mario Kart never stops the DMA nor asks for the rate; Lyoko does both (AXQuit and its THP player).
+extern "C" void AIStopDMA_80124058()
+{
+    std::lock_guard<std::mutex> lock(g_ai.mutex);
+    g_ai.enabled = false;
+}
+PPC_NATIVE_OVERRIDE_VOID(80124058, AIStopDMA_80124058, (), ());
+
+extern "C" uint32_t AIGetDSPSampleRate_8012409c()
+{
+    return 0; // AI_SAMPLERATE_32KHZ, what AIInit programs
+}
+PPC_NATIVE_OVERRIDE(8012409C, AIGetDSPSampleRate_8012409c, uint32_t, (), ());
+
 extern "C" uint32_t AIGetDMABytesLeft_8012405c()
 {
     std::lock_guard<std::mutex> lock(g_ai.mutex);

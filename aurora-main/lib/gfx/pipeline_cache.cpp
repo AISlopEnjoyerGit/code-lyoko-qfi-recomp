@@ -3,6 +3,7 @@
 #include "clear.hpp"
 #include "frame_packet.hpp"
 #include "resources.hpp"
+#include "scene_upscale.hpp"
 #include "hash.hpp"
 #include "../gx/pipeline.hpp"
 #include "../gx/shader_info.hpp"
@@ -106,6 +107,7 @@ static sqlite3* g_pipelineCacheDb = nullptr;
 static sqlite3_stmt* g_pipelineCacheLoadStmt = nullptr;
 static sqlite3_stmt* g_pipelineCacheUpsertStmt = nullptr;
 static bool g_pipelineCacheBroken = false;
+static uint32_t g_bundledPipelines = 0;
 static std::thread g_pipelineCacheWriterThread;
 static std::condition_variable g_pipelineCacheWriterCv;
 static std::mutex g_pipelineCacheWriterMutex;
@@ -613,6 +615,8 @@ static void pipeline_cache_abort() {
 
 static bool write_pipeline_cache_record(const PipelineCacheWrite& write);
 
+uint32_t bundled_pipeline_count() noexcept { return g_bundledPipelines; }
+
 static std::string pipeline_cache_seed_path() {
   if (g_config.resourcesPath == nullptr || g_config.resourcesPath[0] == '\0') {
     return InitialPipelineCacheName;
@@ -755,6 +759,7 @@ static void seed_pipeline_cache() {
   }
 
   if (!readFailed) {
+    g_bundledPipelines = mergedRows;
     Log.info("Seeded pipeline cache from '{}' ({} rows merged, {} rows skipped)", seedPath, mergedRows, skippedRows);
   }
 }
@@ -1003,6 +1008,9 @@ static void pipeline_cache_writer() {
   }
 }
 
+static double steady_ms();
+static void log_pso(const char* kind, double start, HashType key);
+
 static void pipeline_worker() {
 #ifdef TRACY_ENABLE
   tracy::SetThreadName("Pipeline compilation thread");
@@ -1027,7 +1035,9 @@ static void pipeline_worker() {
       pending = std::move(source.front());
       source.pop_front();
     }
+    const double compileStart = steady_ms();
     auto result = pending.create();
+    log_pso("compile", compileStart, pending.cacheKey);
     const auto pipelineCount = result.pipeline_count();
     {
       std::lock_guard lock{g_pipelineMutex};
@@ -1158,7 +1168,9 @@ void rebuild_pipeline_cache() {
   offscreen.colorAttachmentCount = 1;
   offscreen.sampleCount = 1;
   detail::finalize_render_target_layout(offscreen);
-  g_pipelineLayoutKey = scene.key;
+  const bool upscaled = scene::wanted();
+  const auto sceneTargets = scene::target_layout();
+  g_pipelineLayoutKey = scene.key ^ (upscaled ? sceneTargets.key : 0);
 
   std::vector<KnownPipeline> known;
   {
@@ -1176,6 +1188,9 @@ void rebuild_pipeline_cache() {
           if (offscreen.key != scene.key) {
             resolve_pipeline(pipeline.type, config, offscreen, PipelinePriority::Background);
           }
+          if (upscaled && pipeline.type == ShaderType::GX) {
+            resolve_pipeline(pipeline.type, config, sceneTargets, PipelinePriority::Background);
+          }
         },
         pipeline.config);
   }
@@ -1191,7 +1206,8 @@ void initialize_pipeline_cache() {
     g_hasPipelineThread = false;
   } else {
     g_hasPipelineThread = true;
-    const auto workerCount = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 4u);
+    // Idle except at the start, where the whole catalogue waits for them
+    const auto workerCount = std::clamp(std::thread::hardware_concurrency() * 2 / 3, 1u, 12u);
 
     for (unsigned int i = 0; i < workerCount; ++i) {
       g_pipelineThreads.emplace_back(pipeline_worker);
@@ -1248,7 +1264,7 @@ void begin_pipeline_frame() {
   if (!g_hasPipelineThread) {
     g_pipelinesPerFrame = 0;
   }
-  if (g_pipelineLayoutKey != scene_render_target_layout().key) {
+  if (g_pipelineLayoutKey != (scene_render_target_layout().key ^ (scene::wanted() ? scene::target_layout().key : 0))) {
     rebuild_pipeline_cache();
   }
 }
@@ -1260,6 +1276,31 @@ void end_pipeline_frame() {
 }
 
 static thread_local bool t_requireReadyPipelines = false;
+
+// LYOKO_PSO_LOG=file.csv: one line per compiled pipeline and per draw that had to wait for one.
+static std::FILE* pso_log() {
+  static std::FILE* const file = [] {
+    const char* path = std::getenv("LYOKO_PSO_LOG");
+    std::FILE* f = path != nullptr && *path != '\0' ? std::fopen(path, "w") : nullptr;
+    if (f != nullptr) {
+      std::fprintf(f, "kind,t_ms,ms,frame,key\n");
+    }
+    return f;
+  }();
+  return file;
+}
+
+static double steady_ms() {
+  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+static void log_pso(const char* kind, double start, HashType key) {
+  if (auto* file = pso_log()) {
+    std::fprintf(file, "%s,%.3f,%.3f,%u,%llx\n", kind, start, steady_ms() - start, current_frame(),
+                 static_cast<unsigned long long>(key));
+    std::fflush(file);
+  }
+}
 
 RequireReadyPipelinesScope::RequireReadyPipelinesScope(bool enabled) noexcept : m_previous(t_requireReadyPipelines) {
   t_requireReadyPipelines = enabled;
@@ -1283,6 +1324,11 @@ static void move_pending_pipeline_to_front(PipelineRef hash) {
 bool get_pipeline(PipelineRef ref, CompiledPipeline& pipeline) {
   std::unique_lock guard{g_pipelineMutex};
   if (g_requiredPipelines.contains(ref)) {
+    if (pso_log() != nullptr && !g_pipelines.contains(ref)) {
+      const double start = steady_ms();
+      g_pipelineReadyCv.wait(guard, [=] { return g_pipelines.contains(ref) || g_pipelineThreadEnd; });
+      log_pso("wait", start, ref);
+    }
     g_pipelineReadyCv.wait(guard, [=] { return g_pipelines.contains(ref) || g_pipelineThreadEnd; });
   } else if (t_requireReadyPipelines && g_hasPipelineThread && !g_pipelines.contains(ref) &&
              g_pendingPipelines.contains(ref)) {

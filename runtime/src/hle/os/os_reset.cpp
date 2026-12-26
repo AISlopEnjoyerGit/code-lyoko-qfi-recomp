@@ -1,3 +1,4 @@
+#include "host_exit.h"
 #include "memory.h"
 #include "hle/audio/ax_dsp.h"
 #include "gx_worker.h"
@@ -48,10 +49,10 @@ extern "C" void PPCHalt_8012E5A4()
     RuntimeCrash::WriteCrashArtifacts("halt", "The guest executed PPCHalt.");
     SetRuntimeExitCode(EXIT_FAILURE);
     ShowRuntimeFatalPopup("the guest operating system halted the console",
-                          "Mario Kart Wii executed PPCHalt, which the console only reaches after an "
+                          "Code Lyoko executed PPCHalt, which the console only reaches after an "
                           "unrecoverable error.");
     MarkFatalErrorReported();
-    std::exit(EXIT_FAILURE);
+    HostExit::Exit(EXIT_FAILURE);
 }
 
 PPC_NATIVE_OVERRIDE_VOID(8012E5A4, PPCHalt_8012E5A4, (), ());
@@ -68,7 +69,7 @@ extern "C" uint32_t OSResetSystem()
     Memory::Reset();
     aurora_release_shader_cache();
     SetRuntimeExitCode(0);
-    std::exit(EXIT_SUCCESS);
+    HostExit::Exit(EXIT_SUCCESS);
     return 0; // unreachable, but keeps the signature consistent with callers
 }
 
@@ -79,14 +80,14 @@ extern "C" uint32_t Exit_801AE58C(int status)
     std::fflush(stderr);
     if (status != 0) {
         const std::string details =
-            "Mario Kart Wii called exit(" + std::to_string(status) + ").";
+            "Code Lyoko called exit(" + std::to_string(status) + ").";
         RuntimeCrash::WriteCrashArtifacts("exit", details);
         ShowRuntimeFatalPopup("the game exited with an error status", details);
         MarkFatalErrorReported();
     }
     GxWorker::Stop();
     SetRuntimeExitCode(status);
-    std::exit(status);
+    HostExit::Exit(status);
     return static_cast<uint32_t>(status);
 }
 

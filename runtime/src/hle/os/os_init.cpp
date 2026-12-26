@@ -1,5 +1,6 @@
 // Boot/init hooks, OSFatal, and assorted hardware-init stubs.
 
+#include "host_exit.h"
 #include "guest_clock.h"
 #include <algorithm>
 #include <atomic>
@@ -66,7 +67,7 @@ extern "C" void OSFatal_HLE_801a4ec4(CpuContext* ctx) {
     SetRuntimeExitCode(EXIT_FAILURE);
     ShowRuntimeFatalPopup("the guest operating system reported a fatal error", details);
     MarkFatalErrorReported();
-    std::exit(EXIT_FAILURE);
+    HostExit::Exit(EXIT_FAILURE);
 }
 
 REGISTER_NATIVE_FUNCTION_AS(0x801A4EC4, OSFatal_HLE_801a4ec4, "OSFatal_HLE_801a4ec4");

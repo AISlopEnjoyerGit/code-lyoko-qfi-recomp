@@ -117,8 +117,35 @@ template <> struct KnownTypedNativeCpuCall<MKW_GADDR_CT(addr)> { \
 }
 
 MKW_KNOWN_PURE_TYPED_NATIVE_R3(801A65AC, OS__DisableInterrupts_801a65ac);
+#if MKW_TRANSLATED_GUEST_REGION == 4
+// Lyoko's 2007 SDK and the game itself spin on state that only interrupts change
+// (KPADInit: while (WPADGetStatus() != 3);). Re-enabling interrupts is where the console
+// would take the pending ones, so deliver them there. The caller's r1 is already flushed
+// and callbacks run on a private register file, so nothing resident is disturbed.
+extern "C" void OS_HLE_DeliverPendingInterrupts(CpuContext* cpu);
+template <> struct KnownTypedNativeCpuCall<MKW_GADDR_CT(801A65C0)> {
+    static constexpr bool kAvailable = true;
+    static constexpr bool kPure = true;
+    static void Invoke(CpuContext* cpu) {
+        const int32_t previous = OS__EnableInterrupts_801a65c0();
+        OS_HLE_DeliverPendingInterrupts(cpu);
+        cpu->gpr[3] = static_cast<uint32_t>(previous);
+    }
+};
+template <> struct KnownTypedNativeCpuCall<MKW_GADDR_CT(801A65D4)> {
+    static constexpr bool kAvailable = true;
+    static constexpr bool kPure = true;
+    static void Invoke(CpuContext* cpu) {
+        const int32_t level = static_cast<int32_t>(cpu->gpr[3]);
+        const int32_t previous = OS__RestoreInterrupts_801a65d4(level);
+        if (level != 0) OS_HLE_DeliverPendingInterrupts(cpu);
+        cpu->gpr[3] = static_cast<uint32_t>(previous);
+    }
+};
+#else
 MKW_KNOWN_PURE_TYPED_NATIVE_R3(801A65C0, OS__EnableInterrupts_801a65c0);
 MKW_KNOWN_PURE_TYPED_NATIVE_R3(801A65D4, OS__RestoreInterrupts_801a65d4, static_cast<int32_t>(cpu->gpr[3]));
+#endif
 
 #undef MKW_KNOWN_PURE_TYPED_NATIVE_R3
 

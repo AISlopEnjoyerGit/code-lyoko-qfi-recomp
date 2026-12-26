@@ -385,6 +385,21 @@ void aurora_set_skip_unready_pipelines(bool enabled) {
 
 bool aurora_get_skip_unready_pipelines() { return g_skipUnreadyPipelines.load(std::memory_order_acquire); }
 
+static std::atomic_int64_t g_dumpFrame{-1};
+
+namespace aurora::gfx {
+bool dumping_frame() noexcept {
+  static const int64_t count = [] {
+    const char* value = std::getenv("LYOKO_GX_DUMP_FRAMES");
+    return value != nullptr ? std::max(1, std::atoi(value)) : 1;
+  }();
+  const int64_t first = g_dumpFrame.load(std::memory_order_relaxed), now = static_cast<int64_t>(current_frame());
+  return first >= 0 && now >= first && now < first + count;
+}
+} // namespace aurora::gfx
+
+void aurora_dump_next_frame() { g_dumpFrame.store(static_cast<int64_t>(aurora::gfx::current_frame()) + 2); }
+
 uint32_t aurora_get_queued_pipeline_count() { return aurora_get_stats()->queuedPipelines; }
 
 void aurora_set_disable_copy_filter(bool disabled) { aurora::g_config.disableCopyFilter = disabled; }

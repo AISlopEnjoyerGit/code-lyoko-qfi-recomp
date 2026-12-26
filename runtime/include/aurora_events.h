@@ -1,5 +1,6 @@
 #pragma once
 
+#include "host_exit.h"
 #include "settings_overlay.h"
 #include "steam_input_layout.h"
 #include "runtime_config.h"
@@ -14,6 +15,7 @@
 #include <cstdlib>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -70,7 +72,7 @@ inline void Flush(bool force = false) {
     PerfStats::FlushTrace();
     aurora_release_shader_cache();
 #if defined(_WIN32)
-    ::ExitProcess(0);
+    HostExit::Now(0);
 #else
     std::_Exit(EXIT_SUCCESS);
 #endif

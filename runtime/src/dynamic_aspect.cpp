@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <atomic>
 #include "aurora_events.h"
+#include "guest_abi/guest_region.h"
+#include "lyoko_video.h"
 #include "hle/gx/gx_dynamic_aspect.h"
 
 #include <dolphin/vi.h>
@@ -115,7 +117,7 @@ void SweepGfxNodeList(uint32_t list, bool offscreenList) {
 // record 2), so without this bypass they'd inherit the expansion and render vertically squashed.
 // Re-arms every scene transition since the offscreen renderer is a per-scene singleton.
 void AssertOffscreenScreenBypass() {
-    if (::GuestRegion::Current() == ::GuestRegion::Id::Kirby) return; // mkw only
+    if (::GuestRegion::SingleDol()) return; // mkw only
     SweepGfxNodeList(kMkwGfxDrawList, /*offscreenList=*/false);
     SweepGfxNodeList(kMkwGfxOffscreenList, /*offscreenList=*/true);
 }
@@ -129,7 +131,7 @@ void WriteEggScreenRecord(uint32_t recordAddr, uint32_t width) {
 }
 
 void ApplyEggScreenRecords(uint32_t surfaceWidth, uint32_t surfaceHeight) {
-    if (::GuestRegion::Current() == ::GuestRegion::Id::Kirby) return; // mkw only
+    if (::GuestRegion::SingleDol()) return; // mkw only
     using namespace MkwDynamicAspect;
     if (g_forceAspect) {
         surfaceWidth = g_widescreen ? 16u : 4u;
@@ -174,6 +176,10 @@ void AssertMkwOffscreenScreenBypass() {
 }
 
 void UpdateMkwDynamicAspectSurface(uint32_t surfaceWidth, uint32_t surfaceHeight) {
+    if (::GuestRegion::Current() == ::GuestRegion::Id::Lyoko) {
+        LyokoVideo::SetSurface(surfaceWidth, surfaceHeight);
+        return;
+    }
     const bool requestedForceAspect = g_requestedForceAspect.load(std::memory_order_acquire);
     if (g_forceAspect != requestedForceAspect) {
         g_forceAspect = requestedForceAspect;
@@ -201,6 +207,7 @@ void SetMkwForceAspect(bool enabled) {
 
 void ConfigureMkwDynamicAspect(bool widescreen, bool forceAspect, uint32_t surfaceWidth, uint32_t surfaceHeight) {
     g_widescreen = widescreen;
+    LyokoVideo::SetWidescreen(widescreen);
     g_forceAspect = forceAspect;
     g_requestedForceAspect.store(forceAspect, std::memory_order_relaxed);
     g_policyDirty = true;

@@ -26,14 +26,14 @@ struct GameCubeButtonItem {
 };
 
 inline constexpr std::array<GameCubeButtonItem, PAD_BUTTON_COUNT> kGameCubeButtons = {{
-    {"a", "A", PAD_BUTTON_A},
-    {"b", "B", PAD_BUTTON_B},
-    {"x", "X", PAD_BUTTON_X},
-    {"y", "Y", PAD_BUTTON_Y},
-    {"start", "Start", PAD_BUTTON_START},
-    {"z", "Z", PAD_TRIGGER_Z},
-    {"l", "L", PAD_TRIGGER_L},
-    {"r", "R", PAD_TRIGGER_R},
+    {"a", "A: jump, confirm", PAD_BUTTON_A},
+    {"b", "B: shoot, lock on", PAD_BUTTON_B},
+    {"x", "C: power", PAD_BUTTON_X},
+    {"y", "Attack (swing + B)", PAD_BUTTON_Y},
+    {"start", "+: pause", PAD_BUTTON_START},
+    {"z", "Swing the remote", PAD_TRIGGER_Z},
+    {"l", "Z: guard", PAD_TRIGGER_L},
+    {"r", "B (second)", PAD_TRIGGER_R},
     {"up", "D-pad Up", PAD_BUTTON_UP},
     {"down", "D-pad Down", PAD_BUTTON_DOWN},
     {"left", "D-pad Left", PAD_BUTTON_LEFT},

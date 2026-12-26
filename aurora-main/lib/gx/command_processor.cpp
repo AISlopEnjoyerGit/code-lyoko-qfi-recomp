@@ -1,5 +1,8 @@
 #include "command_processor.hpp"
 
+#include "motion.hpp"
+#include "../gfx/scene_upscale.hpp"
+
 #include "../gfx/recording.hpp"
 #include "../internal.hpp"
 #include "dolphin/gd/GDGeometry.h"
@@ -494,6 +497,11 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, const u8*
   auto& state = g_gxState;
   auto& cache = sDrawCache;
 
+  // The scene opens or closes here, so everything below sees the new targets.
+  if (gfx::scene::update_for_draw()) {
+    state.dirty |= DirtyUniform | DirtyPipeline;
+  }
+
   DrawImmediateData immediates{.vtxStart = vertRange.offset, .currentPnMtx = state.currentPnMtx};
   for (int i = GX_VA_POS; i <= GX_VA_TEX7; ++i) {
     if (state.vtxDesc[i] != GX_INDEX8 && state.vtxDesc[i] != GX_INDEX16) {
@@ -504,6 +512,10 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, const u8*
       array.cachedRange = gfx::push_storage(static_cast<const uint8_t*>(array.data), array.size);
     }
     immediates.arrayStart[i - GX_VA_POS] = array.cachedRange.offset;
+  }
+
+  if (gfx::scene::active() && vtxCount != 0) {
+    immediates.motionBase = motion::record_draw(prim, fmt, vtxCount, vertexData, vertRange.size / vtxCount);
   }
 
   const u8 lineMode = line_mode_for_prim(prim);
@@ -626,6 +638,27 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, const u8*
     instanceCount = vtxCount;
   }
   cache.lastDrawFmt = fmt;
+  if (gfx::dumping_frame()) {
+    const auto& c = cache.config;
+    const auto& p = state.proj;
+    const auto& v = state.renderViewport;
+    const auto& m = state.pnMtx[std::min<u32>(state.currentPnMtx, MaxPnMtx - 1)].pos;
+    std::string textures;
+    for (size_t i = 0; i < MaxTextures; ++i) {
+      if (cache.shaderInfo.sampledTextures.test(i) && state.textures[i]) {
+        const auto& bind = state.textures[i];
+        textures += fmt::format(" {}x{}/{:x}@{}x{}m{}f{}a{}l{:.1f}", bind.texObj.width(), bind.texObj.height(), static_cast<u32>(bind.texObj.format()),
+                                bind.ref->size.width, bind.ref->size.height, bind.ref->mipCount, static_cast<u32>(bind.texObj.min_filter()),
+                                static_cast<u32>(bind.texObj.max_aniso()), bind.texObj.max_lod());
+      }
+    }
+    Log.info("DUMP {} draw {} proj {:.4f} {:.4f} {:.4f} vp {:.0f},{:.0f} {:.0f}x{:.0f} vtx {} prim {:x} z{}{} blend {} {}/{} tev {} t0 {} idx {} pos {:.3f},{:.3f},{:.3f} pipe {:x} tex{}",
+             gfx::current_frame(), state.projType == GX_PERSPECTIVE ? "PERSP" : "ortho", p.m0.x(), p.m1.y(), p.m2.z(), v.left, v.top, v.width,
+             v.height, vtxCount, underlying(prim), c.depthCompare ? 'c' : '-', c.depthUpdate ? 'w' : '-',
+             underlying(c.blendMode), underlying(c.blendFacSrc), underlying(c.blendFacDst), c.shaderConfig.tevStageCount,
+             cache.shaderInfo.sampledTextures.to_string(), underlying(state.vtxDesc[GX_VA_POS]), m.m0.w(), m.m1.w(), m.m2.w(),
+             cache.pipelineRef, textures);
+  }
   gfx::push_draw_command(DrawData{
       .pipeline = cache.pipelineRef,
       .textureBindGroup = cache.bindGroups.textureBindGroupHandle,
@@ -658,7 +691,58 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, c
   push_gx_draw(prim, fmt, vtxCount, vertexData, vertRange, idxRange, numIndices);
 }
 
-static void draw_prim(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, ByteReader& reader) noexcept {
+// The game blurs its glow by adding up copies of a small picture, each moved by some pixels. Along the edges the moved
+// copies leave a border without them, which shows as light and dark lines (old televisions hid that part of the picture).
+// So each copy goes on past its edges with the color it has there.
+constexpr u32 GlowVertexSize = 12; // s16 x, y, RGBA8, s16 s, t
+constexpr s16 GlowBorder = 8;      // more than the largest move; what falls outside is painted over afterwards
+constexpr u32 GlowMaxCopies = 64;
+
+static bool is_glow_blur(GXPrimitive prim, u16 vtxCount, u32 vtxSize) noexcept {
+  const auto& state = g_gxState;
+  if (prim != GX_QUADS || vtxSize != GlowVertexSize || vtxCount <= 4 || vtxCount % 4 != 0 || vtxCount / 4 > GlowMaxCopies ||
+      state.projType != GX_ORTHOGRAPHIC || std::abs(state.proj.m0.x() - 2.f / 640.f) > 1e-5f) {
+    return false;
+  }
+  const auto& texture = state.loadedTextures[0]; // textures[] still holds the one of the last draw
+  return texture.width() == 160 && texture.height() == 112 && texture.format() == GX_TF_RGBA8;
+}
+
+static std::vector<u8> extend_glow_copies(const u8* data, u16 vtxCount) noexcept {
+  const auto s16At = [](const u8* p) { return static_cast<s16>(p[0] << 8 | p[1]); };
+  std::vector<u8> out;
+  out.reserve(static_cast<size_t>(vtxCount) * 9 * GlowVertexSize);
+  for (u32 quad = 0; quad < vtxCount; quad += 4) {
+    const u8* v = data + quad * GlowVertexSize;
+    s16 left = INT16_MAX, right = INT16_MIN, top = INT16_MAX, bottom = INT16_MIN;
+    for (u32 i = 0; i < 4; ++i) {
+      const s16 x = s16At(v + i * GlowVertexSize), y = s16At(v + i * GlowVertexSize + 2);
+      left = std::min(left, x), right = std::max(right, x), top = std::min(top, y), bottom = std::max(bottom, y);
+    }
+    const std::array<s16, 4> xs{static_cast<s16>(left - GlowBorder), left, right, static_cast<s16>(right + GlowBorder)};
+    const std::array<s16, 4> ys{static_cast<s16>(top - GlowBorder), top, bottom, static_cast<s16>(bottom + GlowBorder)};
+    const auto push = [&](u32 column, u32 row) {
+      const s16 cornerX = column < 2 ? left : right, cornerY = row < 2 ? top : bottom;
+      const u8* corner = v;
+      for (u32 i = 0; i < 4; ++i) {
+        if (s16At(v + i * GlowVertexSize) == cornerX && s16At(v + i * GlowVertexSize + 2) == cornerY) {
+          corner = v + i * GlowVertexSize;
+        }
+      }
+      const auto x = static_cast<u16>(xs[column]), y = static_cast<u16>(ys[row]);
+      out.insert(out.end(), {static_cast<u8>(x >> 8), static_cast<u8>(x), static_cast<u8>(y >> 8), static_cast<u8>(y)});
+      out.insert(out.end(), corner + 4, corner + GlowVertexSize);
+    };
+    for (u32 column = 0; column < 3; ++column) {
+      for (u32 row = 0; row < 3; ++row) {
+        push(column, row), push(column, row + 1), push(column + 1, row + 1), push(column + 1, row);
+      }
+    }
+  }
+  return out;
+}
+
+static void draw_prim(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, ByteReader& reader, bool extended = false) noexcept {
   ZoneScoped;
   u32 vtxSize;
   if (g_gxState.lastVtxFmt == fmt)
@@ -672,6 +756,16 @@ static void draw_prim(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, ByteReader& 
       handle_draw_overrun(totalVtxBytes, reader);
       return;
     }
+
+  if (!extended && is_glow_blur(prim, vtxCount, vtxSize)) {
+    static const bool original = std::getenv("LYOKO_GLOW_LINES") != nullptr;
+    if (!original) {
+      const auto copies = extend_glow_copies(reader.take(totalVtxBytes).data(), vtxCount);
+      ByteReader copiesReader{copies.data(), copies.size()};
+      draw_prim(prim, fmt, static_cast<u16>(copies.size() / GlowVertexSize), copiesReader, true);
+      return;
+    }
+  }
 
   const u16 usableCount = usable_vertex_count(prim, vtxCount);
   const bool culledAll =
@@ -906,6 +1000,15 @@ void handle_aurora(ByteReader& reader) noexcept {
       g_gxState.drawsBlocking = blocking;
       g_gxState.dirty |= DirtyPipeline;
     }
+  } else if (subCmd == GX_AURORA_SCENE_CAMERA) {
+    const bool sceneCamera = reader.read<u8>() != 0;
+    std::array<f32, 12> view{};
+    if (sceneCamera) {
+      for (auto& value : view) {
+        value = reader.read<f32>();
+      }
+    }
+    gfx::scene::set_camera(sceneCamera, view.data());
   } else if (subCmd == GX_AURORA_INVALIDATE_TEX_ALL) {
     texture::invalidate_sources();
   } else if (subCmd == GX_AURORA_LOAD_COPY_SRC) {

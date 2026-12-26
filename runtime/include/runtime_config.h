@@ -36,6 +36,7 @@
 
 struct RuntimeUserConfig {
     std::optional<bool> widescreen;
+    std::optional<bool> hudInCorners;
     std::optional<std::string> windowTitle;
     std::optional<bool> precompileShaders;
     std::optional<bool> forceAspect;
@@ -46,15 +47,22 @@ struct RuntimeUserConfig {
     std::optional<uint32_t> windowHeight;
     std::optional<float> resolutionMultiplier;
     std::optional<std::string> graphicsApi;
+    std::optional<std::string> language; // auto, en, fr, es, it
     std::optional<std::string> displayMode;
     std::optional<uint32_t> frameInterpolationFps;
     std::optional<bool> metalFxSpatialUpscaling;
+    std::optional<int> upscaler;   // index in kUpscalers
+    std::optional<int> dlss;       // quality, of FSR too: 0 off, 1 DLAA ... 5 ultra performance
+    std::optional<uint32_t> dlssPreset; // 0 or an NVIDIA preset number
+    std::optional<uint32_t> dlssFrameGeneration; // frames added per rendered frame
     std::optional<bool> skipUnreadyPipelines;
     std::optional<bool> vsync;
     std::optional<bool> gxWorker;
     std::optional<bool> disableCopyFilter;
     std::optional<bool> textureReplacements;
     std::optional<bool> textureDumps;
+    std::optional<bool> hdTextures;
+    std::array<std::optional<std::string>, 19> keyboard;
     std::optional<bool> showFps;
     std::optional<bool> debugOverlay;
     // Unlocks the Advanced debug options in the settings overlay; hand-edited only.
@@ -102,6 +110,10 @@ struct RuntimeUserConfig {
     std::array<std::array<std::optional<std::string>, 12>, 4> controllerPortButtons;
     std::optional<bool> rumbleEnabled;
     // Shake a motion controller to press the D-pad, like shaking a Wii Remote.
+    std::optional<bool> motionControls;
+    std::optional<bool> motionAim;
+    std::optional<int32_t> motionAimSpeed;
+    std::optional<int32_t> stickAimSpeed;
     std::optional<bool> motionTrick;
     std::optional<int32_t> motionTrickSensitivity;
     std::optional<int32_t> muteHotkey;
@@ -148,6 +160,16 @@ inline std::string Trim(std::string_view text) {
     }
     return std::string(text.substr(begin, end - begin));
 }
+
+// [keyboard], in the order of LyokoKeys::Action
+inline constexpr std::array<const char*, 19> kKeyboardActions{
+    "stick_left", "stick_right", "stick_up", "stick_down", "jump", "shoot", "attack", "swing", "guard", "power",
+    "left", "right", "up", "down", "one", "two", "pause", "minus", "home"};
+
+// auto: DLSS on an NVIDIA card that has its files, FSR otherwise
+inline constexpr std::array<const char*, 3> kUpscalers{"auto", "dlss", "fsr"};
+inline constexpr std::array<const char*, 6> kDlssModes{"off",      "dlaa",        "quality",
+                                                      "balanced", "performance", "ultra_performance"};
 
 inline bool IsSupportedResolutionMultiplier(float value) {
     static constexpr std::array values{0.0f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f};
@@ -241,7 +263,32 @@ inline const std::optional<std::filesystem::path>& PortableRootDirectory() {
     return root;
 }
 
+// One place for everything the game writes, given by whoever starts it: LYOKO_DATA (CodeLyoko.exe) or
+// RECOMPLAUNCHER_DATA. It wins over portable.txt.
+inline const std::optional<std::filesystem::path>& GivenDataRoot() {
+    static const std::optional<std::filesystem::path> root = []() -> std::optional<std::filesystem::path> {
+#ifdef _WIN32
+        for (const wchar_t* name : {L"LYOKO_DATA", L"RECOMPLAUNCHER_DATA"}) {
+            if (const wchar_t* value = _wgetenv(name); value != nullptr && *value != 0) {
+                return std::filesystem::path(value);
+            }
+        }
+#else
+        for (const char* name : {"LYOKO_DATA", "RECOMPLAUNCHER_DATA"}) {
+            if (const char* value = std::getenv(name); value != nullptr && *value != 0) {
+                return std::filesystem::path(value);
+            }
+        }
+#endif
+        return std::nullopt;
+    }();
+    return root;
+}
+
 inline std::filesystem::path ApplicationDataDirectory() {
+    if (const auto& given = GivenDataRoot()) {
+        return *given / "user";
+    }
     if (const auto& portableRoot = PortableRootDirectory()) {
         return *portableRoot / kPortableUserDataDirectoryName;
     }
@@ -285,53 +332,17 @@ inline void EnsureConfigFile() {
         return;
     }
 
+    // default.toml, next to the program: everything with its comments. Without it, the values in this file.
     std::ostringstream output;
-    output << "# WiiCompiled user configuration\n"
-              "# Set paths.dvd_root to an extracted Mario Kart Wii DATA directory.\n\n"
-              "[video]\n"
-              "widescreen = true\n"
-              "force_aspect = false\n"
-              "resolution_multiplier = 1.0\n"
-              "frame_interpolation_fps = 0\n"
-              "display_mode = \"windowed\"\n"
-              "graphics_api = \"auto\"\n"
-              "skip_unready_pipelines = true\n"
-              "vsync = false\n"
-              "# Runs GX command processing on its own thread. Read once, at startup.\n"
-              "gx_worker = true\n"
-              "disable_copy_filter = true\n"
-              "show_fps = true\n"
-              "# Dolphin-style custom textures. When enabled, the renderer indexes\n"
-              "# texture_replacements/ next to this file at startup and substitutes\n"
-              "# any tex1_<W>x<H>_<hash>[_<tlut hash>]_<format>.dds or .png it finds\n"
-              "# there for the matching game texture. texture_dumps writes every\n"
-              "# unmatched texture to Cache/texture_dumps under the name a\n"
-              "# replacement would need. Both are read once, at startup.\n"
-              "texture_replacements = false\n"
-              "texture_dumps = false\n\n"
-              "[audio]\n"
-              "volume = 1.0\n"
-              "music_volume = 1.0\n"
-              "sound_effects_volume = 1.0\n"
-              "ui_volume = 1.0\n"
-              "voices_volume = 1.0\n"
-              "muted = false\n"
-              "attenuate_music_when_media_plays = false\n"
-              "# Runs the AX/DSP voice mix on its own thread, joined before the\n"
-              "# guest can observe it. Set to false to mix inline on the guest\n"
-              "# thread exactly as the runtime did before.\n"
-              "mix_worker = true\n\n"
-              "[controller]\n"
-              "steam_input_override = true\n"
-              "# steam_input_app_id = 480\n\n"
-              "[discord]\n"
-              "# Rich Presence talks only to a locally-running Discord client.\n"
-              "enabled = true\n"
-              "# client_id = \"123456789012345678\"\n\n"
-              "[paths]\n"
-              "# dvd_root = \"D:\\\\Kirby\\\\DATA\"\n"
-              "# nand_root = \"D:\\\\WiiNand\"\n"
-              "# overlay_roots = [\"D:\\\\KirbyMods\"]\n";
+    if (const auto directory = ExecutableDirectory()) {
+        std::ifstream defaults(*directory / "default.toml", std::ios::binary);
+        if (defaults) {
+            output << defaults.rdbuf();
+        }
+    }
+    if (output.str().empty()) {
+        output << "# Code Lyoko: Quest for Infinity. F10, or both sticks pressed, opens the menu.\n";
+    }
     RuntimeHostFile::WriteAtomically(path, output.str(), false);
 }
 
@@ -408,6 +419,14 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
 
     config.rumbleEnabled = FindConfigValue<bool>(document, "controller", "rumble");
     config.motionTrick = FindConfigValue<bool>(document, "controller", "motion_trick");
+    config.motionControls = FindConfigValue<bool>(document, "controller", "motion_controls");
+    config.motionAim = FindConfigValue<bool>(document, "controller", "motion_aim");
+    if (const auto value = FindConfigInt(document, "controller", "motion_aim_speed"); value && *value >= 1 && *value <= 5) {
+        config.motionAimSpeed = static_cast<int32_t>(*value);
+    }
+    if (const auto value = FindConfigInt(document, "controller", "stick_aim_speed"); value && *value >= 1 && *value <= 5) {
+        config.stickAimSpeed = static_cast<int32_t>(*value);
+    }
     if (const auto value = FindConfigInt(document, "controller", "motion_trick_sensitivity"); value && *value >= 1 && *value <= 5) {
         config.motionTrickSensitivity = *value;
     }
@@ -440,6 +459,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     }
 
     config.widescreen = FindConfigValue<bool>(document, "video", "widescreen");
+    config.hudInCorners = FindConfigValue<bool>(document, "video", "hud_in_corners");
     config.windowTitle = FindConfigValue<std::string>(document, "video", "window_title");
     config.precompileShaders = FindConfigValue<bool>(document, "video", "precompile_shaders");
     config.forceAspect = FindConfigValue<bool>(document, "video", "force_aspect");
@@ -463,6 +483,9 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
         value && IsSupportedResolutionMultiplier(*value)) {
         config.resolutionMultiplier = *value;
     }
+    if (auto value = FindConfigValue<std::string>(document, "game", "language")) {
+        config.language = *value;
+    }
     if (auto value = FindConfigValue<std::string>(document, "video", "graphics_api")) {
         if (IsSupportedGraphicsApi(*value)) {
             config.graphicsApi = *value;
@@ -482,6 +505,20 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.metalFxSpatialUpscaling =
         FindConfigValue<bool>(document, "video", "metalfx_spatial_upscaling");
     config.skipUnreadyPipelines = FindConfigValue<bool>(document, "video", "skip_unready_pipelines");
+    if (const auto value = FindConfigValue<std::string>(document, "video", "upscaler")) {
+        const auto name = std::find(kUpscalers.begin(), kUpscalers.end(), std::string_view(*value));
+        if (name != kUpscalers.end()) {
+            config.upscaler = static_cast<int>(name - kUpscalers.begin());
+        }
+    }
+    if (const auto value = FindConfigValue<std::string>(document, "video", "dlss")) {
+        const auto mode = std::find(kDlssModes.begin(), kDlssModes.end(), std::string_view(*value));
+        if (mode != kDlssModes.end()) {
+            config.dlss = static_cast<int>(mode - kDlssModes.begin());
+        }
+    }
+    config.dlssPreset = FindConfigUint(document, "video", "dlss_preset");
+    config.dlssFrameGeneration = FindConfigUint(document, "video", "dlss_frame_generation");
     config.vsync = FindConfigValue<bool>(document, "video", "vsync");
     config.gxWorker = FindConfigValue<bool>(document, "video", "gx_worker");
     config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
@@ -493,6 +530,10 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.backgroundInput = FindConfigValue<bool>(document, "input", "background_input");
     config.textureReplacements = FindConfigValue<bool>(document, "video", "texture_replacements");
     config.textureDumps = FindConfigValue<bool>(document, "video", "texture_dumps");
+    config.hdTextures = FindConfigValue<bool>(document, "video", "hd_textures");
+    for (size_t i = 0; i < kKeyboardActions.size(); ++i) {
+        config.keyboard[i] = FindConfigValue<std::string>(document, "keyboard", kKeyboardActions[i]);
+    }
     if (auto value = FindConfigUint(document, "video", "disabled_post_processing_paths");
         value && (*value & ~0x10u) == 0) {
         config.disabledPostProcessingPaths = *value & 0x10u;
@@ -702,6 +743,49 @@ inline bool SetDisplayMode(std::string value) {
     return WriteSetting("video", "display_mode", FormatString(value));
 }
 
+inline const std::optional<std::string>& KeyboardBinding(size_t action) { return Get().keyboard[action]; }
+
+inline bool SetKeyboardBinding(size_t action, const std::string& value) {
+    Mutable().keyboard[action] = value;
+    return WriteSetting("keyboard", kKeyboardActions[action], FormatString(value));
+}
+
+inline bool SetLanguage(const std::string& value) {
+    Mutable().language = value;
+    return WriteSetting("game", "language", FormatString(value));
+}
+
+inline bool SetGraphicsApi(const std::string& value) {
+    Mutable().graphicsApi = value;
+    return WriteSetting("video", "graphics_api", FormatString(value));
+}
+
+inline bool SetHdTextures(bool value) {
+    Mutable().hdTextures = value;
+    return WriteSetting("video", "hd_textures", value ? "true" : "false");
+}
+
+inline bool SetUpscaler(int index) {
+    if (index < 0 || index >= static_cast<int>(kUpscalers.size())) {
+        return false;
+    }
+    Mutable().upscaler = index;
+    return WriteSetting("video", "upscaler", FormatString(kUpscalers[static_cast<size_t>(index)]));
+}
+
+inline bool SetDlss(int mode) {
+    if (mode < 0 || mode >= static_cast<int>(kDlssModes.size())) {
+        return false;
+    }
+    Mutable().dlss = mode;
+    return WriteSetting("video", "dlss", FormatString(kDlssModes[static_cast<size_t>(mode)]));
+}
+
+inline bool SetDlssFrameGeneration(uint32_t frames) {
+    Mutable().dlssFrameGeneration = frames;
+    return WriteSetting("video", "dlss_frame_generation", std::to_string(frames));
+}
+
 inline bool SetSkipUnreadyPipelines(bool value) {
     Mutable().skipUnreadyPipelines = value;
     return WriteSetting("video", "skip_unready_pipelines", value ? "true" : "false");
@@ -799,6 +883,44 @@ inline bool SetRumbleEnabled(bool value) {
     return WriteSetting("controller", "rumble", value ? "true" : "false");
 }
 
+// Lyoko: aim, swing and balance with the pad's motion sensors
+inline bool MotionControls() {
+    return Get().motionControls.value_or(true);
+}
+
+inline bool SetMotionControls(bool value) {
+    Mutable().motionControls = value;
+    return WriteSetting("controller", "motion_controls", value ? "true" : "false");
+}
+
+// Turning the pad moves the pointer; without it the gyroscope only sees swings and tilts.
+inline bool MotionAim() {
+    return Get().motionAim.value_or(true);
+}
+
+inline bool SetMotionAim(bool value) {
+    Mutable().motionAim = value;
+    return WriteSetting("controller", "motion_aim", value ? "true" : "false");
+}
+
+inline int32_t MotionAimSpeed() {
+    return Get().motionAimSpeed.value_or(3);
+}
+
+inline bool SetMotionAimSpeed(int32_t value) {
+    Mutable().motionAimSpeed = value;
+    return WriteSetting("controller", "motion_aim_speed", std::to_string(value));
+}
+
+inline int32_t StickAimSpeed() {
+    return Get().stickAimSpeed.value_or(3);
+}
+
+inline bool SetStickAimSpeed(int32_t value) {
+    Mutable().stickAimSpeed = value;
+    return WriteSetting("controller", "stick_aim_speed", std::to_string(value));
+}
+
 inline bool MotionTrickEnabled(bool fallback = false) {
     return Get().motionTrick.value_or(fallback);
 }
@@ -887,11 +1009,20 @@ inline bool PrecompileShaders(bool fallback = false) {
 
 inline const char* WindowTitle() {
     const auto& title = Get().windowTitle;
-    return title && *title == "kirby" ? "Kirby's Return to Dream Land" : "Dreambound";
+    return title && *title == "kirby" ? "Kirby's Return to Dream Land" : "Code Lyoko: Quest for Infinity";
 }
 
 inline bool WidescreenEnabled(bool fallback = false) {
     return Get().widescreen.value_or(fallback);
+}
+
+inline bool HudInCorners() {
+    return Get().hudInCorners.value_or(true);
+}
+
+inline bool SetHudInCorners(bool value) {
+    Mutable().hudInCorners = value;
+    return WriteSetting("video", "hud_in_corners", value ? "true" : "false");
 }
 
 inline bool ForceAspectEnabled(bool fallback = false) {
@@ -1055,6 +1186,22 @@ inline uint32_t FrameInterpolationFps(uint32_t fallback = 0) {
     return Get().frameInterpolationFps.value_or(fallback);
 }
 
+inline int Upscaler() {
+    return Get().upscaler.value_or(0);
+}
+
+inline int Dlss(int fallback = 0) {
+    return Get().dlss.value_or(fallback);
+}
+
+inline uint32_t DlssPreset(uint32_t fallback = 0) {
+    return Get().dlssPreset.value_or(fallback);
+}
+
+inline uint32_t DlssFrameGeneration(uint32_t fallback = 0) {
+    return Get().dlssFrameGeneration.value_or(fallback);
+}
+
 // Whether to skip draws whose graphics pipeline has not finished compiling yet.
 inline bool SkipUnreadyPipelines(bool fallback = true) {
     return Get().skipUnreadyPipelines.value_or(fallback);
@@ -1107,8 +1254,17 @@ inline bool TextureDumps(bool fallback = false) {
     return Get().textureDumps.value_or(fallback);
 }
 
+// The pack made from the player's own disc (lyoko_textures.h); unlike texture_replacements it switches while playing.
+inline bool HdTextures(bool fallback = false) {
+    return Get().hdTextures.value_or(fallback);
+}
+
 inline uint32_t DisabledPostProcessingPaths(uint32_t fallback = 0) {
     return Get().disabledPostProcessingPaths.value_or(fallback) & 0x10u;
+}
+
+inline std::string Language() {
+    return Get().language.value_or("auto");
 }
 
 inline std::string GraphicsApi(std::string fallback = "auto") {
@@ -1146,6 +1302,9 @@ inline std::filesystem::path ResolveRelativeToConfig(const std::string& value) {
 // The extracted DATA directory. Empty when nothing is configured.
 inline std::filesystem::path ResolvedDvdRoot() {
     const std::string configured = DvdRoot();
+    if (configured.empty() && GivenDataRoot()) {
+        return *GivenDataRoot() / "disc";
+    }
     return configured.empty() ? std::filesystem::path{} : ResolveRelativeToConfig(configured);
 }
 

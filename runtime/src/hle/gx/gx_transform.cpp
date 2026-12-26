@@ -1,5 +1,6 @@
 // gx_transform.cpp - Viewport, Projection, and Matrix Functions
 #include "isa/big_endian.h"
+#include "lyoko_video.h"
 #include "gx_internal.h"
 
 namespace {
@@ -100,7 +101,12 @@ PPC_NATIVE_OVERRIDE_VOID(80173430, GX__SetScissor_80173430, (uint32_t l, uint32_
 extern "C" void GX__SetProjection_8017301c(uint32_t ma, uint32_t pt) {
     const uint32_t* raw=(const uint32_t*)GuestToHostPtr(ma, 64); float m[16];
     SwapBeF32ArrayToHost(raw, m, 16);
-    GxWorker::Run([mtx = std::to_array(m), pt]() mutable { GXSetProjection(mtx.data(), (GXProjectionType)pt); });
+    LyokoVideo::AdjustProjection(m, pt == GX_ORTHOGRAPHIC);
+    const auto camera = LyokoVideo::CurrentCamera(pt == GX_ORTHOGRAPHIC);
+    GxWorker::Run([mtx = std::to_array(m), pt, camera]() mutable {
+        GXSetProjection(mtx.data(), (GXProjectionType)pt);
+        AuroraSetSceneCamera(camera.scene, camera.view.data());
+    });
     UpdateProjectionVectorFromMatrix(m, (GXProjectionType)pt);
 }
 PPC_NATIVE_OVERRIDE_VOID(8017301c, GX__SetProjection_8017301c, (uint32_t ma, uint32_t pt), (ma, pt));

@@ -279,11 +279,20 @@ gfx::Viewport map_logical_viewport(const gfx::Viewport& logicalViewport) noexcep
 
   const float scaleX = static_cast<float>(targetWidth) / static_cast<float>(logicalFbWidth);
   const float scaleY = static_cast<float>(targetHeight) / static_cast<float>(logicalFbHeight);
+  // The GPU also clips to the viewport, with its extent truncated to whole pixels, so 127.99999 or
+  // 140.8 loses the last row or column that the scissor and the EFB copies (map_logical_scissor)
+  // still cover. Put edges that are whole EFB pixels on the same target pixels as those.
+  const auto mapEdge = [](float logical, float scale) {
+    const float whole = std::round(logical);
+    return std::abs(logical - whole) < 1.f / 64.f ? std::ceil(whole * scale - 0.5f) : logical * scale;
+  };
+  const float left = mapEdge(logicalViewport.left, scaleX);
+  const float top = mapEdge(logicalViewport.top, scaleY);
   return {
-      .left = logicalViewport.left * scaleX,
-      .top = logicalViewport.top * scaleY,
-      .width = logicalViewport.width * scaleX,
-      .height = logicalViewport.height * scaleY,
+      .left = left,
+      .top = top,
+      .width = mapEdge(logicalViewport.left + logicalViewport.width, scaleX) - left,
+      .height = mapEdge(logicalViewport.top + logicalViewport.height, scaleY) - top,
       .znear = logicalViewport.znear,
       .zfar = logicalViewport.zfar,
   };
@@ -486,7 +495,10 @@ wgpu::RenderPipeline build_pipeline(const PipelineConfig& config, const gfx::Ren
   for (uint32_t i = 0; i < layout.colorAttachmentCount; ++i) {
     colorTargets[i] = {
         .format = layout.colorAttachments[i].format,
-        .writeMask = layout.colorAttachments[i].semantic == gfx::ColorAttachmentSemantic::Normal && writesDepth
+        // What does not write depth moves with whatever is behind it
+        .writeMask = (layout.colorAttachments[i].semantic == gfx::ColorAttachmentSemantic::Normal ||
+                      layout.colorAttachments[i].semantic == gfx::ColorAttachmentSemantic::Motion) &&
+                             writesDepth
                          ? wgpu::ColorWriteMask::All
                          : wgpu::ColorWriteMask::None,
     };

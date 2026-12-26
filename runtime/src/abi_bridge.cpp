@@ -1,3 +1,4 @@
+#include "host_exit.h"
 #include "abi_bridge.h"
 
 #include <algorithm>
@@ -288,7 +289,7 @@ void ReportMissingIndirectJumpTarget(uint32_t target, CpuContext* cpu) {
     SetRuntimeExitCode(EXIT_FAILURE);
     ShowRuntimeFatalPopup("Missing indirect jump target", message.str());
     MarkFatalErrorReported();
-    std::exit(EXIT_FAILURE);
+    HostExit::Exit(EXIT_FAILURE);
 }
 
 void RegisterStaticIndirectDispatchTable(const StaticIndirectDispatchTable* table) {
@@ -436,7 +437,7 @@ namespace {
     SetRuntimeExitCode(EXIT_FAILURE);
     ShowRuntimeFatalPopup("Missing translated function", message.str());
     MarkFatalErrorReported();
-    std::exit(EXIT_FAILURE);
+    HostExit::Exit(EXIT_FAILURE);
 }
 
 } // namespace

@@ -1,3 +1,4 @@
+#include "host_exit.h"
 #include "frame_input.h"
 #include "guest_clock.h"
 #include "guest_flat_memory.h"
@@ -362,7 +363,8 @@ const WcModApi kApi{
 };
 
 const char* CurrentGameId() {
-    return ::GuestRegion::Current() == ::GuestRegion::Id::Kirby ? "SUKE01" : "";
+    return ::GuestRegion::Current() == ::GuestRegion::Id::Kirby ? "SUKE01" :
+           ::GuestRegion::Current() == ::GuestRegion::Id::Lyoko ? "RLKPFK" : "";
 }
 
 const char* CodeKey() {
@@ -498,7 +500,7 @@ bool HasCodePatches(const std::string& who, const fs::path& root, const std::str
     }
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "", text.c_str(), nullptr);
     std::fflush(nullptr);
-    std::_Exit(EXIT_FAILURE);
+    HostExit::Now(EXIT_FAILURE);
 }
 
 // texture folders only touch the picture, disc files move game memory around

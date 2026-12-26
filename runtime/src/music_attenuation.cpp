@@ -117,6 +117,8 @@ bool ReadGuestFloat(uint32_t address, float& value) noexcept {
 }
 
 uint32_t ResolveSoundPlayerArray() noexcept {
+    // lyoko mixes its music through AX directly, there is no nw4r SoundPlayer to scale
+    if (::GuestRegion::Current() == ::GuestRegion::Id::Lyoko) return 0;
     uint32_t soundManager = 0;
     if (IsKirby()) {
         uint32_t players = 0;

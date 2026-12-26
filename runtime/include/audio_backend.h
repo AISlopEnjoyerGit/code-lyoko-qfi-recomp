@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -18,6 +19,11 @@ public:
     // native-endian interleaved left, right samples.
     bool PushWiiAiSamplesBE16(const uint8_t* data, size_t bytes);
     bool PushSamplesLE16(const int16_t* samples, size_t sampleCount);
+
+    // Drops what is waiting to be heard, after a replay ran ahead.
+    void Drain();
+    // Milliseconds of silence heard since the start because nothing was ready.
+    uint32_t MissingMs() const;
 
     // Applied to the final host output, covering both AX and direct AI DMA.
     void SetMasterVolume(float volume);
@@ -48,5 +54,10 @@ private:
     bool m_muted = false;
     bool m_silenced = false;
     bool m_reportedDroppedBlock = false;
+    // Written by the device thread each time it finds less than it needs
+    static void SDLCALL OnDeviceRead(void* self, SDL_AudioStream* stream, int missing, int wanted);
+    std::atomic<bool> m_dry{false};
+    std::atomic<uint64_t> m_missingBytes{0};
+    std::vector<int16_t> m_cushion;
     std::vector<int16_t> m_convertBuffer;
 };

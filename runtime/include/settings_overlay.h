@@ -10,6 +10,10 @@ void InitializeRuntimeSettings() noexcept;
 void HandleEvents(const AuroraEvent* events) noexcept;
 void Draw() noexcept;
 bool StartupScreenVisible() noexcept;
+// The menu is on the screen; the game waits for it.
+bool MenuOpen() noexcept;
+// Compiles every known shader behind a progress bar, before the game starts. Later starts load them from the cache.
+void PrecompileShaders();
 void NotifyStrapInputAccepted() noexcept;
 void AdvancePresentedFrame() noexcept;
 // Put host controllers back to a neutral state before the process ends.

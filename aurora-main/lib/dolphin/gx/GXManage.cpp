@@ -243,7 +243,7 @@ GXFifoObj* GXInit(void* base, u32 size) {
   GXSetDispCopySrc(0, 0, rmode->fbWidth, rmode->efbHeight);
   GXSetDispCopyDst(rmode->fbWidth, rmode->efbHeight);
   GXSetDispCopyYScale(static_cast<f32>(rmode->xfbHeight) / static_cast<f32>(rmode->efbHeight));
-  // GXSetCopyClamp(static_cast<GXFBClamp>(GX_CLAMP_TOP | GX_CLAMP_BOTTOM));
+  GXSetCopyClamp(static_cast<GXFBClamp>(GX_CLAMP_TOP | GX_CLAMP_BOTTOM)); // as the console starts: the TV filter does not read past a copy
   GXSetCopyFilter(rmode->aa, rmode->sample_pattern, GX_TRUE, rmode->vfilter);
   GXSetDispCopyGamma(GX_GM_1_0);
   // GXSetDispCopyFrame2Field(GX_COPY_PROGRESSIVE);

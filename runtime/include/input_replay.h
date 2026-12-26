@@ -22,6 +22,8 @@ void AfterHooks();
 void Flush();
 
 bool Replaying();
+// False in a replay recorded before the cinematics had 50 retraces a second: its inputs would come too late after one.
+bool SmoothCinematics();
 std::filesystem::path RecordingPath();
 
 } // namespace InputReplay

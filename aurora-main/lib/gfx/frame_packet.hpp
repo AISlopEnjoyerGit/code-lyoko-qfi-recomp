@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pipeline_cache.hpp"
+#include "scene_upscale.hpp"
 #include "types.hpp"
 #include "tex_palette_conv.hpp"
 #include "texture.hpp"
@@ -205,6 +206,7 @@ enum class FrameOpType : uint8_t {
   TextureCopy,
   EncoderTask,
   Readback,
+  SceneUpscale,
 };
 
 struct FrameOp {
@@ -214,6 +216,7 @@ struct FrameOp {
   TextureCopy* textureCopy = nullptr;
   EncoderTask* encoderTask = nullptr;
   ReadbackTask* readbackTask = nullptr;
+  scene::Task* sceneTask = nullptr;
   StagingHighWater highWater;
   std::vector<const TextureUpload*> textureUploads;
 };
@@ -225,6 +228,7 @@ struct FramePacket {
   std::deque<TextureCopy> textureCopies;
   std::deque<EncoderTask> encoderTasks;
   std::deque<ReadbackTask> readbackTasks;
+  std::deque<scene::Task> sceneTasks;
   std::deque<FrameOp> ops;
   std::deque<TextureUpload> textureUploads;
 #ifdef AURORA_GFX_DEBUG_GROUPS

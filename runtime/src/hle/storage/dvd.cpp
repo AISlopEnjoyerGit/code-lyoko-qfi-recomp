@@ -1,3 +1,4 @@
+#include "host_exit.h"
 #include "hle_stubs.h"
 #include "isa/big_endian.h"
 #include "hle/dvd_contract.h"
@@ -144,7 +145,7 @@ static bool IsDvdDataRoot(const fs::path& path) {
     SetRuntimeExitCode(EXIT_FAILURE);
     ShowRuntimeFatalPopup(category, details);
     MarkFatalErrorReported();
-    std::exit(EXIT_FAILURE);
+    HostExit::Exit(EXIT_FAILURE);
 }
 
 [[noreturn]] static void FailDvdRoot(const char* source, const fs::path& path = {}) {
@@ -154,14 +155,14 @@ static bool IsDvdDataRoot(const fs::path& path) {
     }
     std::fprintf(stderr,
                  "\n[dvd] Set [paths] dvd_root in Config.toml "
-                 "to your extracted Mario Kart Wii DATA directory.\n");
+                 "to your extracted Code Lyoko DATA directory.\n");
     std::string details = source ? source : "The configured DVD root could not be opened.";
     if (!path.empty()) {
         details += "\n\nPath: ";
         details += HostPathText(path);
     }
     details += "\n\nSet [paths] dvd_root in Config.toml to the extracted "
-               "Mario Kart Wii DATA directory.";
+               "Code Lyoko DATA directory.";
     FailDvd("dvd_root", "DVD data is unavailable", details);
 }
 
@@ -828,7 +829,7 @@ extern "C" void DVDInit_8015EA1C()
     }
 
     // 3. Set Low Memory Globals (The "Magic" Identification)
-    // This tells the game "Yes, I am Mario Kart Wii"
+    // This tells the game "Yes, I am Code Lyoko"
     uint32_t diskHeader = 0x80000000;
     Memory::Write32(diskHeader + 0x00, CurrentDiscGameCode());
     Memory::Write16(diskHeader + 0x04, 0x3031);     // '01' (Maker)

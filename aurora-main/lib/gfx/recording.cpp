@@ -265,6 +265,8 @@ FrameOp capture_frame_op(FramePacket& frame, FrameOpType type, uint32_t index) {
           type == FrameOpType::EncoderTask && index < frame.encoderTasks.size() ? &frame.encoderTasks[index] : nullptr,
       .readbackTask =
           type == FrameOpType::Readback && index < frame.readbackTasks.size() ? &frame.readbackTasks[index] : nullptr,
+      .sceneTask =
+          type == FrameOpType::SceneUpscale && index < frame.sceneTasks.size() ? &frame.sceneTasks[index] : nullptr,
       .highWater = current_high_water(frame),
   };
   op.textureUploads.reserve(op.highWater.textureUploadCount);
@@ -559,7 +561,7 @@ void enqueue_op(FramePacket& frame, uint32_t opIndex) {
   auto op = frame.ops[opIndex];
   render_worker::enqueue_encode_pass(frame.frameId, opIndex, [packet = &frame, op = std::move(op)] {
     if (op.renderPass == nullptr && op.textureCopy == nullptr && op.encoderTask == nullptr &&
-        op.readbackTask == nullptr) {
+        op.readbackTask == nullptr && op.sceneTask == nullptr) {
       return;
     }
     encode_op(packet->encoder, *packet, op);
@@ -595,6 +597,7 @@ void begin_recording(FramePacket& packet, size_t frameSlot) {
   pass.colorAttachments[SceneColorAttachmentIndex].clearValue = gx::g_gxState.clearColor;
   pass.clearDepthValue = gx::clear_depth_value();
   g_recorder.currentRenderPass = 0;
+  scene::begin_frame();
   g_recorder.cachedViewport = gx::mapped_render_viewport();
   g_recorder.cachedScissor = gx::mapped_render_scissor();
   push_command(CommandType::SetViewport, Command::Data{.setViewport = g_recorder.cachedViewport});
@@ -853,7 +856,7 @@ PipelineRef pipeline_ref(const clear::PipelineConfig& config) {
 void resolve_pass_into(TextureHandle texture, ClipRect rect, bool clearColor, bool clearAlpha, bool clearDepth,
                        Vec4<float> clearColorValue, float clearDepthValue, GXTexFmt resolveFormat,
                        GXPixelFmt sourceFormat, const ResolveOptions& options) {
-  // Resolve current render pass
+  // Resolve current render pass. The rect was mapped to the EFB, so the callers close the scene first.
   auto& prevPass = current_render_passes()[g_recorder.currentRenderPass];
   prevPass.requireReadyPipelines |= options.persistent;
   prevPass.resolveTarget = std::move(texture);
@@ -950,6 +953,80 @@ void resolve_pass_into(TextureHandle texture, ClipRect rect, bool clearColor, bo
   push_command(CommandType::SetScissor, Command::Data{.setScissor = g_recorder.cachedScissor});
 }
 
+void begin_scene_pass(const scene::Targets& targets) {
+  auto& frame = current_frame_packet();
+  auto& prevPass = current_render_passes()[g_recorder.currentRenderPass];
+  prevPass.discardable = !prevPass.has_consumer() && !prevPass.has_content();
+  enqueue_pass(frame, g_recorder.currentRenderPass);
+
+  RenderPass pass{
+      .label = pass_label("Scene"),
+      .depthStencilView = targets.depth.view,
+      .depthStencilFormat = targets.depth.format,
+      .copySourceTexture = targets.color.texture,
+      .copySourceView = targets.color.view,
+      .copySourceDepthView = targets.depth.view,
+      .msaaSamples = 1,
+      .clearDepthValue = gx::UseReversedZ ? 0.f : 1.f,
+      .clearDepth = true,
+      .hasDepth = true,
+  };
+  set_single_color_target(pass, webgpu::g_frameBuffer.format, targets.size, targets.color.view);
+  pass.colorAttachments[SceneColorAttachmentIndex].clearValue = gx::g_gxState.clearColor;
+  pass.colorAttachments[1] = {
+      .semantic = ColorAttachmentSemantic::Motion,
+      .format = scene::MotionFormat,
+      .size = targets.size,
+      .view = targets.motion.view,
+  };
+  pass.colorAttachmentCount = 2;
+  pass.commands.reserve(2048);
+  current_render_passes().emplace_back(std::move(pass));
+  ++g_recorder.currentRenderPass;
+  // A pass starts with the viewport of its whole target, and the caller only sets it if it changes
+  push_command(CommandType::SetViewport, Command::Data{.setViewport = g_recorder.cachedViewport});
+  push_command(CommandType::SetScissor, Command::Data{.setScissor = g_recorder.cachedScissor});
+}
+
+void queue_scene_task(scene::Task task) {
+  auto& frame = current_frame_packet();
+  const auto taskIndex = static_cast<uint32_t>(frame.sceneTasks.size());
+  frame.sceneTasks.emplace_back(std::move(task));
+  const auto opIndex = static_cast<uint32_t>(frame.ops.size());
+  frame.ops.emplace_back(capture_frame_op(frame, FrameOpType::SceneUpscale, taskIndex));
+  enqueue_op(frame, opIndex);
+}
+
+void end_scene_pass(scene::Task task, const Viewport& picture) {
+  auto& frame = current_frame_packet();
+  enqueue_pass(frame, g_recorder.currentRenderPass);
+  queue_scene_task(std::move(task));
+
+  auto& pass = current_render_passes().emplace_back();
+  ++g_recorder.currentRenderPass;
+  pass.label = pass_label("Scene composite");
+  set_efb_targets(pass);
+  for (uint32_t i = 0; i < pass.colorAttachmentCount; ++i) {
+    pass.colorAttachments[i].clear = false;
+    pass.colorAttachments[i].loadOp = wgpu::LoadOp::Undefined;
+  }
+  pass.clearDepth = false;
+  const ClipRect scissor{
+      .x = static_cast<int32_t>(picture.left),
+      .y = static_cast<int32_t>(picture.top),
+      .width = static_cast<int32_t>(picture.width),
+      .height = static_cast<int32_t>(picture.height),
+  };
+  auto viewport = picture;
+  viewport.znear = 0.f;
+  viewport.zfar = 1.f;
+  push_command(CommandType::SetViewport, Command::Data{.setViewport = viewport});
+  push_command(CommandType::SetScissor, Command::Data{.setScissor = scissor});
+  push_draw_command(make_draw_command<scene::render_composite>(scene::CompositeDraw{}));
+  enqueue_pass(frame, g_recorder.currentRenderPass);
+  resume_efb_pass_loading(pass);
+}
+
 void queue_palette_conv(tex_palette_conv::ConvRequest req) {
   auto& renderPass = current_render_passes()[g_recorder.currentRenderPass];
   AURORA_ASSERT(!renderPass.sealed, "Attempted to append palette conversion to sealed render pass {}",
@@ -1023,6 +1100,7 @@ void begin_offscreen(uint32_t width, uint32_t height) {
   AURORA_ASSERT(g_recorder.active() && g_recorder.currentRenderPass != UINT32_MAX,
                 "begin_offscreen called outside of an active recording frame");
 
+  scene::close();
   if (g_recorder.inOffscreen) {
     finish_current_offscreen();
   } else {
@@ -1252,6 +1330,8 @@ void finish() {
     return;
   }
   AURORA_ASSERT(!g_recorder.inOffscreen, "finish called while offscreen rendering is active");
+  scene::close();
+  scene::warm_up();
   if (g_recorder.currentRenderPass != UINT32_MAX) {
     auto& frame = current_frame_packet();
     frame.uniforms.append_zeroes(gx::MaxUniformSize);

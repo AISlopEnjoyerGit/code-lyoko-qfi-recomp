@@ -107,6 +107,27 @@ uint32_t aurora_get_frame_interpolation_fps();
 void aurora_set_skip_unready_pipelines(bool enabled);
 bool aurora_get_skip_unready_pipelines();
 uint32_t aurora_get_queued_pipeline_count();
+// Before aurora_initialize(): 0 whichever fits the card, 1 NVIDIA DLSS, 2 AMD FSR.
+void aurora_set_upscaler(int upscaler);
+// DLSS or FSR for the 3D scene. Quality: 0 off, 1 DLAA, 2 quality, 3 balanced, 4 performance, 5 ultra performance.
+// Preset: 0 NVIDIA's default, or the number of an sl::DLSSPreset.
+void aurora_set_dlss(int quality, int preset);
+// Frames that Frame Generation adds per rendered frame; 0 turns it off.
+void aurora_set_dlss_frame_generation(int generatedFrames);
+typedef struct {
+  bool superResolution;
+  bool frameGeneration;
+  uint32_t maxGeneratedFrames;
+  bool generating;
+  float presentedPerFrame;
+  int upscaler;        // the one in use: 0 none, 1 DLSS, 2 FSR
+  const char* version; // of FSR, chosen by AMD's files for the card
+} AuroraDlssStatus;
+AuroraDlssStatus aurora_get_dlss_status();
+// Logs the draws and EFB copies of the frame after next.
+void aurora_dump_next_frame();
+// Writes the next DLSS scenes, with their motion vectors and depth, to files in the working directory.
+void aurora_dump_scenes(uint32_t count);
 
 // Controls whether display copies bypass the vertical copy filter.
 void aurora_set_disable_copy_filter(bool disabled);

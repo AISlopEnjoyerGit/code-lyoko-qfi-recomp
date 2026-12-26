@@ -819,9 +819,11 @@ void end_frame(EndFrameCallback callback) {
     g_resources.stats.lastStorageSize = stats.lastStorageSize;
     g_resources.stats.lastTextureUploadSize = stats.lastTextureUploadSize;
 
+    scene::submit_split(packet);
     if (callback) {
       callback(encoder, std::move(afterSubmitCallbacks), replay);
     }
+    scene::after_submit();
     packet = {};
 
     g_frameSlots.release(frameSlot);

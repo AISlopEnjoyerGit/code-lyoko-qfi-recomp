@@ -1,3 +1,13 @@
+#include "host_exit.h"
+#include "lyoko_host.h"
+#include "lyoko_motion.h"
+#include "lyoko_test_pad.h"
+#include "lyoko_menu.h"
+#include "lyoko_textures.h"
+#include "lyoko_tour.h"
+#include "lyoko_cinematics.h"
+#include "lyoko_pacing.h"
+#include "lyoko_video.h"
 #include "kirby_fixes.h"
 #include "log_scrub.h"
 #include "guest_clock.h"
@@ -85,6 +95,10 @@
 #include "runtime_config.h"
 #include "runtime_log.h"
 #include "recomp_mod_loader.h"
+#if !defined(_WIN32)
+#include <pthread.h>
+#endif
+#include <SDL3/SDL_messagebox.h>
 #include <aurora/aurora.h>
 #include <aurora/gfx.h>
 #include <dolphin/gx/GXAurora.h>
@@ -839,14 +853,20 @@ void ShowRuntimeFatalPopup(std::string_view category, std::string_view details) 
                 message.append("\n\n[Additional details were written to the crash log.]");
             }
         }
-        message.append("\n\nSee the WiiCompiled Logs folder for the full diagnostic.");
+        message.append("\n\nThe details are in the Logs folder, next to the saves.");
 #if defined(_WIN32)
         ::MessageBoxA(nullptr, message.c_str(), "WiiCompiled - Fatal Error",
                       MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TASKMODAL);
 #else
-        // The shipped product is Windows-first. Keep non-Windows builds safe
-        // and retain the console diagnostic when no native dialog is available.
         RT_LOGF(RT_TAG_RUNTIME, "fatal dialog: %s\n", message.c_str());
+        // LYOKO_NO_DIALOGS: for tests, where nobody can close it
+        bool canShow = std::getenv("LYOKO_NO_DIALOGS") == nullptr;
+#if defined(__APPLE__)
+        canShow = canShow && pthread_main_np() != 0; // from another thread it would wait for a main thread that may be stuck
+#endif
+        if (canShow) {
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Code Lyoko: Quest for Infinity", message.c_str(), nullptr);
+        }
 #endif
     } catch (...) {
         // Reporting a crash must never throw or mask the original failure.
@@ -888,7 +908,7 @@ void WriteCrashArtifacts(std::string_view reason, std::string_view extraDetails,
     WriteCrashArtifacts("missing_target", message.str(), &target);
     ShowRuntimeFatalPopup("Missing translated function", message.str());
     MarkFatalErrorReported();
-    std::exit(EXIT_FAILURE);
+    HostExit::Exit(EXIT_FAILURE);
 }
 
 } // namespace RuntimeCrash
@@ -909,7 +929,8 @@ void RuntimeAuroraLogCallback(AuroraLogLevel level, const char* module,
 const TranslatedFunctionInfo* ResolveEntry() {
     // kirby __start
     const uint32_t entryAddress =
-        ::GuestRegion::Current() == ::GuestRegion::Id::Kirby ? 0x80006310u : kDefaultEntryAddress;
+        ::GuestRegion::Current() == ::GuestRegion::Id::Kirby ? 0x80006310u :
+        ::GuestRegion::Current() == ::GuestRegion::Id::Lyoko ? 0x8000403Cu : kDefaultEntryAddress;
     const auto* entry = TranslatedFunctionRegistry::FindByAddressPtr(entryAddress);
     if (!entry) {
         std::ostringstream oss;
@@ -1119,7 +1140,7 @@ LONG ReportFatalSehAndExit(EXCEPTION_POINTERS* info) {
     // Guard against re-entrancy: if we crash while reporting, don't recurse
     static std::atomic_flag s_inCrashHandler = ATOMIC_FLAG_INIT;
     if (s_inCrashHandler.test_and_set()) {
-        std::_Exit(EXIT_FAILURE);
+        HostExit::Now(EXIT_FAILURE);
     }
 
     // Report the structured exception with detailed information
@@ -1151,7 +1172,7 @@ LONG ReportFatalSehAndExit(EXCEPTION_POINTERS* info) {
     std::fflush(stdout);
     std::fflush(stderr);
     
-    std::_Exit(EXIT_FAILURE);
+    HostExit::Now(EXIT_FAILURE);
 }
 
 void InstallSehLogger() {
@@ -1294,7 +1315,7 @@ void PosixMemoryFaultHandler(int sig, siginfo_t* info, void* ucontextVoid) {
     // Guard against re-entrancy: if we crash while reporting, don't recurse.
     static std::atomic_flag s_inCrashHandler = ATOMIC_FLAG_INIT;
     if (s_inCrashHandler.test_and_set()) {
-        std::_Exit(EXIT_FAILURE);
+        HostExit::Now(EXIT_FAILURE);
     }
 
     ReportUnhandledSignalFault(sig, faultAddress);
@@ -1319,7 +1340,7 @@ void PosixMemoryFaultHandler(int sig, siginfo_t* info, void* ucontextVoid) {
     std::cout.flush();
     std::fflush(stdout);
     std::fflush(stderr);
-    std::_Exit(EXIT_FAILURE);
+    HostExit::Now(EXIT_FAILURE);
 }
 
 void InstallPosixMemoryFaultHandler() {
@@ -1338,7 +1359,7 @@ void InstallPosixMemoryFaultHandler() {
 void AbortSignalHandler(int signum) {
     // Guard against re-entrancy if multiple aborts are raised in quick succession
     if (g_abortSignalHandled.test_and_set()) {
-        std::_Exit(EXIT_FAILURE);
+        HostExit::Now(EXIT_FAILURE);
     }
 
     // abort() bypasses atexit, so the guest-memory fault summary has to be
@@ -1355,14 +1376,14 @@ void AbortSignalHandler(int signum) {
     if (g_fatalErrorReported.load(std::memory_order_acquire)) {
         std::fflush(stderr);
         std::fflush(stdout);
-        std::_Exit(EXIT_FAILURE);
+        HostExit::Now(EXIT_FAILURE);
     }
 
     WriteFatalLogImpl("sigabrt");
 
     std::fflush(stderr);
     std::fflush(stdout);
-    std::_Exit(EXIT_FAILURE);
+    HostExit::Now(EXIT_FAILURE);
 }
 
 } // namespace
@@ -1410,7 +1431,7 @@ static void TerminateHandler() {
     // Skip detailed dump if already reported
     if (g_fatalErrorReported.load(std::memory_order_acquire)) {
         std::fflush(stderr);
-        std::_Exit(EXIT_FAILURE);
+        HostExit::Now(EXIT_FAILURE);
     }
     std::string terminateDetails;
     if (auto ex = std::current_exception()) {
@@ -1441,11 +1462,12 @@ static void TerminateHandler() {
         SystemBridge::DumpCpuState(cpu);
     }
     std::fflush(stderr);
-    std::_Exit(EXIT_FAILURE);
+    HostExit::Now(EXIT_FAILURE);
 }
 
 // Runtime entry point: loads the configuration, brings up aurora and runs the game.
 int RuntimeMain(int argc, char** argv) {
+    LyokoHost::WaitForPrevious(); // restarted from the menu: the previous one is still closing
     // Must run before the transcript duplicates stdout/stderr: it decides what
     // those descriptors are mirrored to now that the products are GUI-subsystem.
     AttachParentConsoleForDiagnostics();
@@ -1466,13 +1488,18 @@ int RuntimeMain(int argc, char** argv) {
 
     try {
         RuntimeConfigFile::LogLoadedConfig();
+        for (int i = 1; i < argc; ++i) {
+            if (std::string_view(argv[i]) == "--make-hd-textures") {
+                HostExit::Now(LyokoTextures::BuildFromCommandLine());
+            }
+        }
         DiscordPresence::SetEnabled(RuntimeConfigFile::DiscordPresenceEnabled());
         DiscordPresence::Initialize(::GuestRegion::Current() == ::GuestRegion::Id::Kirby
                                         ? RuntimeConfigFile::DiscordClientId("1579294793886859306")
                                         : RuntimeConfigFile::DiscordClientId(),
                                     ::GuestRegion::Current() == ::GuestRegion::Id::Kirby
                                         ? "Kirby's Return to Dream Land"
-                                        : "Mario Kart Wii");
+                                        : "Code Lyoko: Quest for Infinity");
         {
             std::string replay;
             double speed = 1.0;
@@ -1492,6 +1519,13 @@ int RuntimeMain(int argc, char** argv) {
         TranslatedFunctionRegistry::Finalize();
         GuestHooks::InstallTraceHooksFromEnv();
         KirbyFixes::Install();
+        LyokoVideo::Install();
+        LyokoVideo::SetHudInCorners(RuntimeConfigFile::HudInCorners());
+        LyokoPacing::Install();
+        LyokoCinematics::Install();
+        LyokoMotion::Install();
+        LyokoTestPad::Start();
+        LyokoTour::Install();
         Mods::LoadEnabled();
 
         // Initialize Aurora (graphics backend)
@@ -1499,7 +1533,11 @@ int RuntimeMain(int argc, char** argv) {
         // This is required for GX commands (like texture loading) to work.
         AuroraConfig auroraConfig = {};
         auroraConfig.appName = RuntimeConfigFile::WindowTitle();
-        const std::string displayMode = RuntimeConfigFile::DisplayMode("windowed");
+        std::string displayMode = RuntimeConfigFile::DisplayMode("windowed");
+        // on the couch, with a controller: always the whole screen
+        if (const char* mode = std::getenv("RECOMPLAUNCHER_MODE"); mode != nullptr && std::string_view(mode) == "bigpicture" && displayMode == "windowed") {
+            displayMode = "borderless";
+        }
         auroraConfig.startFullscreen = displayMode != "windowed";
         ApplyWindowIcon(auroraConfig);
         const auto applicationDataDirectory = RuntimeConfigFile::ApplicationDataDirectory();
@@ -1536,6 +1574,11 @@ int RuntimeMain(int argc, char** argv) {
         auroraConfig.allowTextureDumps = auroraConfig.allowTextureReplacements &&
                                          RuntimeConfigFile::TextureDumps(false);
         auroraConfig.vsync = RuntimeConfigFile::Vsync();
+        auroraConfig.imGuiInitCallback = [](const AuroraWindowSize* size) {
+            // sharp letters at the size they have when the picture fills the screen
+            const SDL_DisplayMode* mode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+            LyokoMenu::LoadFonts(static_cast<float>(mode != nullptr ? mode->h : static_cast<int>(size->native_fb_height)));
+        };
         auroraConfig.desiredBackend = BACKEND_AUTO;
         const float resolutionMultiplier = RuntimeConfigFile::ResolutionMultiplier(1.0f);
         ConfigureMkwDynamicAspect(configWidescreen, forceAspect,
@@ -1588,14 +1631,26 @@ int RuntimeMain(int argc, char** argv) {
 #if defined(__linux__)
         ArmGraphicsRetry();
 #endif
+        // drawing with the processor is far too slow to play, but enough to test on a machine without a graphics card
+        auroraConfig.allowCpuAdapter = std::getenv("LYOKO_ALLOW_CPU_ADAPTER") != nullptr;
+        aurora_set_upscaler(RuntimeConfigFile::Upscaler());
         const AuroraInfo auroraInfo = aurora_initialize(0, nullptr, &auroraConfig);
 #if defined(__linux__)
         g_graphicsRetry.armed = false;
 #endif
         if (auroraInfo.initializationStatus != AURORA_INITIALIZATION_SUCCESS) {
-            throw std::runtime_error(auroraInfo.initializationError != nullptr
-                ? auroraInfo.initializationError : "No supported graphics backend is available");
+#if defined(_WIN32)
+            const std::string needed = "The game needs a graphics card with Direct3D 12 or Vulkan, and its current driver.";
+#elif defined(__APPLE__)
+            const std::string needed = "The game needs a Mac with Metal.";
+#else
+            const std::string needed = "The game needs a graphics card with Vulkan 1.1 or newer, and its driver (on most systems mesa-vulkan-drivers, "
+                                       "or NVIDIA's own).";
+#endif
+            throw std::runtime_error(needed + "\n\n" + (auroraInfo.initializationError != nullptr
+                ? auroraInfo.initializationError : "No supported graphics backend is available"));
         }
+        LyokoTextures::Initialize();
         Mods::LoadTextures();
         if (displayMode == "exclusive") {
             aurora_set_display_mode(AURORA_DISPLAY_MODE_EXCLUSIVE);
@@ -1628,6 +1683,7 @@ int RuntimeMain(int argc, char** argv) {
                   << " presentAspect="
                   << (forceAspect ? (configWidescreen ? "16:9" : "4:3") : "surface (dynamic EGG canvas)")
                   << std::endl;
+        settings_overlay::PrecompileShaders();
         g_auroraInitialized.store(true, std::memory_order_release);
         GxWorker::SetWaitCallback(ServiceGuestTimingDuringAuroraFrameWait);
         GxWorker::Start();
@@ -1709,6 +1765,7 @@ int RuntimeMain(int argc, char** argv) {
 }
 
 int main(int argc, char** argv) {
-    return RuntimeMain(argc, argv);
+    HostExit::Install();
+    HostExit::Exit(RuntimeMain(argc, argv));
 }
 extern "C" bool g_dynamicAspectRatioEnabled = false;

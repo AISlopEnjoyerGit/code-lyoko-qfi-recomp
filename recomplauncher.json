@@ -1,0 +1,206 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Code Lyoko: Quest for Infinity",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Your European Wii copy of Code Lyoko: Quest for Infinity (RLKPFK)",
+      "help": "A disc image, or a folder extracted from one with sys and files inside.",
+      "formats": [
+        { "type": "file", "extensions": ["wbfs", "iso", "rvz", "wia", "gcz", "ciso"] },
+        { "type": "folder" }
+      ],
+      "check": { "file": "sys/main.dol", "ids": ["RLKPFK"] }
+    }
+  ],
+  "start": {
+    "program": ["CodeLyoko.exe"],
+    "args": ["--play", "--data={data}"],
+    "opens": "game"
+  },
+  "prepare": {
+    "program": ["CodeLyoko.exe"],
+    "args": ["--prepare", "--game={input:game}", "--data={data}"],
+    "label": "Making the game from your copy",
+    "done": ["{install}/Game/CodeLyokoQFI.exe", "{install}/Game/built.txt", "{data}/disc/sys/main.dol"],
+    "keeps_copy": true,
+    "options": [
+      {
+        "id": "dlss",
+        "label": "NVIDIA DLSS and Frame Generation",
+        "note": "Downloaded from NVIDIA. Frame Generation needs a GeForce RTX 40 or newer.",
+        "os": ["windows"],
+        "gpu": "nvidia",
+        "args": ["--fetch-streamline", "--accept-nvidia-license"],
+        "license": { "name": "NVIDIA RTX SDKs license", "url": "https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt" }
+      },
+      {
+        "id": "fsr",
+        "label": "AMD FSR and Frame Generation",
+        "note": "Downloaded from AMD, 87 MB. For any recent card; a Radeon RX 6000 or newer gets FSR 4. With an NVIDIA card DLSS goes first; the game's menu changes it.",
+        "os": ["windows"],
+        "args": ["--fetch-fsr"],
+        "license": { "name": "AMD FSR SDK license", "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v2.4.0/docs/license.md" }
+      },
+      {
+        "id": "hd_textures",
+        "label": "HD textures",
+        "note": "Enlarges the textures of your copy on your graphics card. A few more minutes and 1.4 GB. Without it, they can be made later in the game's menu.",
+        "default": true,
+        "args": ["--hd-textures"]
+      }
+    ]
+  },
+  "config": [
+    { "id": "main", "format": "toml", "file": [{ "path": "{data}/user/Config.toml" }] }
+  ],
+  "settings": [
+    {
+      "id": "language", "label": "Language", "help": "Texts and voices of the game, and its menu.",
+      "choices": [
+        { "label": "Windows language", "set": { "game/language": "\"auto\"" } },
+        { "label": "English", "set": { "game/language": "\"en\"" } },
+        { "label": "Français", "set": { "game/language": "\"fr\"" } },
+        { "label": "Español", "set": { "game/language": "\"es\"" } },
+        { "label": "Italiano", "set": { "game/language": "\"it\"" } }
+      ],
+      "defaults": { "game/language": "\"auto\"" }
+    },
+    {
+      "id": "display", "label": "Window", "group": "Picture", "help": "Alt+Enter also changes it. Big Picture always fills the screen.",
+      "choices": [
+        { "label": "Borderless full screen", "set": { "video/display_mode": "\"borderless\"" } },
+        { "label": "Exclusive full screen", "set": { "video/display_mode": "\"exclusive\"" } },
+        { "label": "Window", "set": { "video/display_mode": "\"windowed\"" } }
+      ],
+      "defaults": { "video/display_mode": "\"borderless\"" }
+    },
+    {
+      "id": "widescreen", "label": "Shape", "group": "Picture", "help": "Widescreen shows more of the world to the sides.",
+      "choices": [
+        { "label": "Widescreen", "set": { "video/widescreen": "true" } },
+        { "label": "Original 4:3", "set": { "video/widescreen": "false" } }
+      ],
+      "defaults": { "video/widescreen": "true" }
+    },
+    {
+      "id": "resolution", "label": "Resolution", "group": "Picture",
+      "choices": [
+        { "label": "Like the screen", "set": { "video/resolution_multiplier": "0.0" } },
+        { "label": "1x (Wii)", "set": { "video/resolution_multiplier": "1.0" } },
+        { "label": "2x", "set": { "video/resolution_multiplier": "2.0" } },
+        { "label": "3x", "set": { "video/resolution_multiplier": "3.0" } },
+        { "label": "4x", "set": { "video/resolution_multiplier": "4.0" } }
+      ],
+      "defaults": { "video/resolution_multiplier": "0.0" }
+    },
+    {
+      "id": "vsync", "label": "VSync", "group": "Picture",
+      "choices": [
+        { "label": "Off", "set": { "video/vsync": "false" } },
+        { "label": "On", "set": { "video/vsync": "true" } }
+      ],
+      "defaults": { "video/vsync": "false" }
+    },
+    {
+      "id": "graphics_api", "label": "Graphics API", "group": "Picture", "help": "DLSS, FSR and Frame Generation need Direct3D 12.",
+      "choices": [
+        { "label": "Automatic", "set": { "video/graphics_api": "\"auto\"" } },
+        { "label": "Direct3D 12", "set": { "video/graphics_api": "\"d3d12\"" } },
+        { "label": "Vulkan", "set": { "video/graphics_api": "\"vulkan\"" } }
+      ],
+      "defaults": { "video/graphics_api": "\"auto\"" }
+    },
+    {
+      "id": "hd_textures", "label": "HD textures", "group": "Picture", "help": "They have to be made first: during the setup, or in the game's menu.",
+      "choices": [
+        { "label": "Off", "set": { "video/hd_textures": "false" } },
+        { "label": "On", "set": { "video/hd_textures": "true" } }
+      ],
+      "defaults": { "video/hd_textures": "false" }
+    },
+    {
+      "id": "upscaler", "label": "DLSS or FSR", "group": "DLSS and FSR", "help": "DLSS is for GeForce RTX, FSR for any card. Each needs its option of the setup.",
+      "choices": [
+        { "label": "Automatic", "set": { "video/upscaler": "\"auto\"" } },
+        { "label": "NVIDIA DLSS", "set": { "video/upscaler": "\"dlss\"" } },
+        { "label": "AMD FSR", "set": { "video/upscaler": "\"fsr\"" } }
+      ],
+      "defaults": { "video/upscaler": "\"auto\"" }
+    },
+    {
+      "id": "dlss", "label": "Quality", "group": "DLSS and FSR", "help": "Needs Direct3D 12.",
+      "choices": [
+        { "label": "Off", "set": { "video/dlss": "\"off\"" } },
+        { "label": "Native (DLAA)", "set": { "video/dlss": "\"dlaa\"" } },
+        { "label": "Quality", "set": { "video/dlss": "\"quality\"" } },
+        { "label": "Balanced", "set": { "video/dlss": "\"balanced\"" } },
+        { "label": "Performance", "set": { "video/dlss": "\"performance\"" } },
+        { "label": "Ultra Performance", "set": { "video/dlss": "\"ultra_performance\"" } }
+      ],
+      "defaults": { "video/dlss": "\"off\"" }
+    },
+    {
+      "id": "frame_generation", "label": "Frame Generation", "group": "DLSS and FSR", "help": "DLSS: GeForce RTX 40 or newer, and an RTX 50 for x3 to x6. FSR: any card, x2.",
+      "choices": [
+        { "label": "Off", "set": { "video/dlss_frame_generation": "0" } },
+        { "label": "x2", "set": { "video/dlss_frame_generation": "1" } },
+        { "label": "x3", "set": { "video/dlss_frame_generation": "2" } },
+        { "label": "x4", "set": { "video/dlss_frame_generation": "3" } },
+        { "label": "x5", "set": { "video/dlss_frame_generation": "4" } },
+        { "label": "x6", "set": { "video/dlss_frame_generation": "5" } }
+      ],
+      "defaults": { "video/dlss_frame_generation": "0" }
+    }
+  ],
+  "saves": ["{data}/user/NAND/title/00010004/524c4b50/data"],
+  "folders": {
+    "game": [{ "path": "{data}/disc" }],
+    "saves": [{ "path": "{data}/user/NAND/title/00010004/524c4b50/data" }],
+    "settings": [{ "path": "{data}/user" }],
+    "logs": [{ "path": "{data}/user/Logs" }]
+  },
+  "actions": [
+    { "id": "open_logs", "label": "Open the logs", "help": "For a problem report: the newest folder.", "open": "logs" }
+  ],
+  "exit_codes": {
+    "20": "The game isn't set up yet, or its build is missing. Set it up again from the game's page.",
+    "21": "The game's program couldn't start. An antivirus may have removed it: set it up again from the game's page."
+  },
+  "looks": { "allowed": false, "reason": "Not tested with ReShade. The game's own menu has HD textures and its picture settings." },
+  "system": {
+    "windows": {
+      "version": "10",
+      "graphics": { "d3d12": "12" },
+      "minimum": {
+        "cpu": "64-bit processor with AVX2 (Intel Core 4th generation, AMD Ryzen)",
+        "cpu_features": ["avx2"],
+        "gpu": "Direct3D 12 or Vulkan",
+        "ram": "8 GB",
+        "storage": "5 GB, and 1.4 GB more for the HD textures"
+      }
+    },
+    "linux": {
+      "glibc": "2.35",
+      "graphics": { "vulkan": "1.1" },
+      "minimum": {
+        "cpu": "64-bit processor with AVX2 (Intel Core 4th generation, AMD Ryzen)",
+        "cpu_features": ["avx2"],
+        "gpu": "Vulkan",
+        "ram": "8 GB",
+        "storage": "5 GB, and 1.4 GB more for the HD textures"
+      }
+    },
+    "macos": {
+      "version": "13",
+      "graphics": { "metal": "3" },
+      "minimum": {
+        "gpu": "Metal",
+        "ram": "8 GB",
+        "storage": "5 GB, and 1.4 GB more for the HD textures"
+      }
+    }
+  }
+}

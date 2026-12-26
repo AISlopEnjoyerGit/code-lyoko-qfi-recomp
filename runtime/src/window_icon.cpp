@@ -11,8 +11,9 @@ namespace {
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wc23-extensions"
+#pragma clang diagnostic ignored "-Wc++11-narrowing" // Apple's clang takes the bytes as signed
 constexpr unsigned char kIconPng[] = {
-#embed "../resources/KirbyWiiRecomp.png"
+#embed "../resources/CodeLyoko.png"
 };
 #pragma clang diagnostic pop
 

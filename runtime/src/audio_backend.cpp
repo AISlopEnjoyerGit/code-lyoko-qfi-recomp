@@ -1,3 +1,5 @@
+#include <cstdio>
+#include <cstdlib>
 #include "audio_backend.h"
 
 #include "runtime_log.h"
@@ -76,6 +78,7 @@ bool AudioBackend::EnsureInitializedLocked(uint32_t sampleRate, uint32_t channel
         return false;
     }
 
+    SDL_SetAudioStreamGetCallback(stream, OnDeviceRead, this);
     if (!SDL_ResumeAudioStreamDevice(stream)) {
         RT_LOG(RT_TAG_AUDIO) << "SDL_ResumeAudioStreamDevice failed: " << SDL_GetError() << std::endl;
         SDL_DestroyAudioStream(stream);
@@ -117,6 +120,27 @@ void AudioBackend::Shutdown() {
     m_spec = {};
     m_reportedDroppedBlock = false;
     m_convertBuffer.clear();
+}
+
+void AudioBackend::Drain() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_stream) {
+        SDL_ClearAudioStream(m_stream);
+    }
+}
+
+void SDLCALL AudioBackend::OnDeviceRead(void* self, SDL_AudioStream*, int missing, int) {
+    if (missing > 0) {
+        auto& backend = *static_cast<AudioBackend*>(self);
+        backend.m_missingBytes.fetch_add(static_cast<uint64_t>(missing), std::memory_order_relaxed);
+        backend.m_dry.store(true, std::memory_order_relaxed);
+    }
+}
+
+uint32_t AudioBackend::MissingMs() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const uint64_t bytesPerSecond = static_cast<uint64_t>(m_sampleRate) * m_channels * sizeof(int16_t);
+    return bytesPerSecond == 0 ? 0 : static_cast<uint32_t>(m_missingBytes.load(std::memory_order_relaxed) * 1000 / bytesPerSecond);
 }
 
 uint32_t AudioBackend::QueueLimitBytesLocked() const {
@@ -185,8 +209,25 @@ bool AudioBackend::PushWiiAiSamplesBE16(const uint8_t* data, size_t bytes) {
     }
 
     const int lenBytes = static_cast<int>(frameCount * 2 * sizeof(int16_t));
+    // LYOKO_DUMP_AUDIO=file.raw keeps the mix as s16le stereo, before volume and mute.
+    static std::FILE* const dump = [] {
+        const char* path = std::getenv("LYOKO_DUMP_AUDIO");
+        return path != nullptr && *path != 0 ? std::fopen(path, "wb") : nullptr;
+    }();
+    if (dump != nullptr) {
+        std::fwrite(m_convertBuffer.data(), 1, static_cast<size_t>(lenBytes), dump);
+    }
     if (!QueueHasCapacityLocked(lenBytes)) {
         return true;
+    }
+    if (m_dry.exchange(false, std::memory_order_relaxed)) {
+        // The output ran dry. Going on from zero would run dry again at the next small delay, and a row of holes sounds
+        // like a robot: fall behind once by 20 ms and keep them as margin.
+        static const bool old = std::getenv("LYOKO_OLD_PACING") != nullptr; // see lyoko_pacing.cpp
+        if (!old && SDL_GetAudioStreamAvailable(m_stream) == 0) {
+            m_cushion.assign(static_cast<size_t>(m_sampleRate / 50) * m_channels, 0);
+            SDL_PutAudioStreamData(m_stream, m_cushion.data(), static_cast<int>(m_cushion.size() * sizeof(int16_t)));
+        }
     }
     if (!SDL_PutAudioStreamData(m_stream, m_convertBuffer.data(), lenBytes)) {
         RT_LOG(RT_TAG_AUDIO) << "SDL_PutAudioStreamData failed: " << SDL_GetError() << std::endl;

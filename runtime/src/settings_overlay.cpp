@@ -7,6 +7,12 @@
 #include "controller_button_names.h"
 #include "controller_mapping_wizard.h"
 #include "input_bindings.h"
+#include "lyoko_keys.h"
+#include "lyoko_menu.h"
+#include "lyoko_dlss_setup.h"
+#include "lyoko_host.h"
+#include "lyoko_textures.h"
+#include "lyoko_video.h"
 #include "motion_trick.h"
 #include "game_graphics_options.h"
 #include "hle_stubs.h"
@@ -19,6 +25,7 @@
 
 #include <imgui.h>
 #include <SDL3/SDL_events.h>
+#include <SDL3/SDL_misc.h>
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_mouse.h>
@@ -81,7 +88,6 @@ const char* GraphicsApiDisplayName() {
 }
 
 bool g_topBarVisible = false;
-bool g_exitPromptOpen = false;
 bool g_restartPromptOpen = false;
 bool g_rumbleEnabled = RuntimeConfigFile::RumbleEnabled(true);
 int g_controllerPort = 0;
@@ -112,6 +118,19 @@ int g_frameInterpolationMode = [] {
         return 0;
     }
 }();
+int g_dlss = RuntimeConfigFile::Dlss(0);
+int g_dlssFrameGeneration = static_cast<int>(RuntimeConfigFile::DlssFrameGeneration(0));
+
+void ApplyDlss() {
+    int quality = g_dlss;
+    int generated = g_dlssFrameGeneration;
+    // for tests
+    if (const char* value = std::getenv("LYOKO_DLSS")) quality = std::atoi(value);
+    if (const char* value = std::getenv("LYOKO_FG")) generated = std::atoi(value);
+    aurora_set_dlss(quality, static_cast<int>(RuntimeConfigFile::DlssPreset(0)));
+    aurora_set_dlss_frame_generation(generated);
+}
+
 int g_displayMode = [] {
     const std::string mode = RuntimeConfigFile::DisplayMode("windowed");
     if (mode == "borderless") {
@@ -129,7 +148,7 @@ bool g_showFps = RuntimeConfigFile::ShowFps(true);
 // The debug overlay is a hidden option: only `[video] debug_options = true` shows it, and without
 // that it stays off even if debug_overlay was saved as true earlier.
 const bool g_debugOptions = RuntimeConfigFile::DebugOptions(false);
-const bool g_f10Menu = RuntimeConfigFile::F10Menu(false);
+const bool g_f10Menu = RuntimeConfigFile::F10Menu(true);
 bool g_debugOverlay = g_debugOptions && RuntimeConfigFile::DebugOverlay(false);
 bool g_lateTickStart = RuntimeConfigFile::LateTickStart(false);
 bool g_forceAspect = RuntimeConfigFile::ForceAspectEnabled();
@@ -150,28 +169,6 @@ constexpr const auto& kControllerButtons = ControllerNames::kGameCubeButtons;
 // Per-port bindings persist as [controller] "<key>_<port + 1>"; keep the config side's port
 // count honest against the pad layer's channel count.
 static_assert(RuntimeConfigFile::kControllerPortCount == PAD_MAX_CONTROLLERS);
-
-// Classic Controller Pro layout, indexed like kControllerButtons: the SNES-style
-// diamond (A right, B bottom, X top, Y left) with digital bumpers driving the GC
-// triggers and Z on Back/Select (the same home the NSO GC default gives it).
-constexpr std::array<const char*, PAD_BUTTON_COUNT> kClassicProPreset = {
-    "east",           // A
-    "south",          // B
-    "north",          // X
-    "west",           // Y
-    "start",          // Start
-    "back",           // Z
-    "left_shoulder",  // L
-    "right_shoulder", // R
-    "dpad_up", "dpad_down", "dpad_left", "dpad_right",
-};
-
-// PlayStation layout: bumpers drive the GC triggers, Z moves to Create/Share.
-constexpr std::array<const char*, PAD_BUTTON_COUNT> kPlayStationPreset = {
-    "south", "east", "west", "north", "start", "back",
-    "left_shoulder", "right_shoulder",
-    "dpad_up", "dpad_down", "dpad_left", "dpad_right",
-};
 
 struct ResolutionItem {
     const char* label;
@@ -799,7 +796,7 @@ void DrawGamepadMapping(uint32_t port) {
 
     ImGui::TextUnformatted("Layout:");
     ImGui::SameLine();
-    if (ImGui::SmallButton("GameCube")) {
+    if (ImGui::SmallButton("Default")) {
         PADRestoreDefaultMapping(port);
         uint32_t restoredCount = 0;
         if (PADButtonMapping* restored = PADGetButtonMappings(port, &restoredCount)) {
@@ -815,27 +812,6 @@ void DrawGamepadMapping(uint32_t port) {
         altRowExpanded.fill(false);
         PADSerializeMappings();
         mappings = PADGetButtonMappings(port, &mappingCount);
-    }
-    const auto applyPreset = [&](const std::array<const char*, PAD_BUTTON_COUNT>& preset) {
-        for (size_t i = 0; i < kControllerButtons.size(); ++i) {
-            if (const NativeButtonItem* native = FindNativeButton(preset[i])) {
-                PADSetButtonMapping(port, PADButtonMapping{native->nativeButton, kControllerButtons[i].padButton});
-                PADSetAltButtonMapping(port,
-                                       PADButtonMapping{PAD_NATIVE_BUTTON_INVALID, kControllerButtons[i].padButton});
-                RuntimeConfigFile::SetPortControllerButton(port, i, preset[i]);
-            }
-        }
-        altRowExpanded.fill(false);
-        PADSerializeMappings();
-        mappings = PADGetButtonMappings(port, &mappingCount);
-    };
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Classic Controller Pro")) {
-        applyPreset(kClassicProPreset);
-    }
-    ImGui::SameLine();
-    if (ImGui::SmallButton("PlayStation")) {
-        applyPreset(kPlayStationPreset);
     }
     ImGui::SameLine();
     if (ImGui::SmallButton("Clear Mappings")) {
@@ -862,7 +838,7 @@ void DrawGamepadMapping(uint32_t port) {
     ImGui::TextDisabled("Bindings are saved for this port; ports never rebound use the shared mapping.");
     const float bindingWidth = ImGui::CalcTextSize("Right shoulder (RB / R1)").x +
                                ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2.0f;
-    const float bindingX = ImGui::GetCursorPosX() + ImGui::CalcTextSize("D-pad Right").x +
+    const float bindingX = ImGui::GetCursorPosX() + ImGui::CalcTextSize("Attack (swing + B)").x +
                            ImGui::GetStyle().ItemSpacing.x * 2.0f;
     for (size_t i = 0; i < kControllerButtons.size(); ++i) {
         auto mappingIt = std::find_if(mappings, mappings + mappingCount, [&](const PADButtonMapping& mapping) {
@@ -1000,6 +976,34 @@ void DrawPlayerRow(uint32_t port) {
     ImGui::PopID();
 }
 
+void DrawMotionSettings(uint32_t port) {
+    ImGui::SeparatorText("Pointer and gestures");
+    int stick = RuntimeConfigFile::StickAimSpeed();
+    ImGui::SetNextItemWidth(180.0f);
+    if (ImGui::SliderInt("Right stick speed", &stick, 1, 5, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+        RuntimeConfigFile::SetStickAimSpeed(stick);
+    }
+    if (!MotionTrick::PortHasMotion(port)) {
+        ImGui::TextDisabled("This controller has no motion sensors: right stick aims, buttons swing.");
+        return;
+    }
+    bool motion = RuntimeConfigFile::MotionControls();
+    if (ImGui::Checkbox("Motion controls", &motion)) {
+        RuntimeConfigFile::SetMotionControls(motion);
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Turn the controller to aim, flick it to swing, tilt it to keep Yumi's balance.\n"
+                          "Press the right stick to bring the pointer back to the centre.");
+    }
+    if (motion) {
+        int speed = RuntimeConfigFile::MotionAimSpeed();
+        ImGui::SetNextItemWidth(180.0f);
+        if (ImGui::SliderInt("Motion aim speed", &speed, 1, 5, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+            RuntimeConfigFile::SetMotionAimSpeed(speed);
+        }
+    }
+}
+
 void DrawControllerSettings() {
     ImGui::Dummy(ImVec2(kControllerMenuWidth, 0.0f));
     for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
@@ -1030,6 +1034,7 @@ void DrawControllerSettings() {
         }
     } else {
         ImGui::TextUnformatted("Ready to play.");
+        DrawMotionSettings(port);
         if (ImGui::CollapsingHeader("Customize buttons")) {
             ImGui::Indent();
             DrawGamepadMapping(port);
@@ -1124,46 +1129,66 @@ void DrawAudioSettings() {
     }
 }
 
-void DrawGraphicsSettings() {
-    g_displayMode = static_cast<int>(aurora_get_display_mode());
-    if (ImGui::BeginCombo("Aspect ratio (restart required)", g_widescreen ? "16:9" : "4:3")) {
-        if (ImGui::Selectable("16:9", g_widescreen)) {
-            g_widescreen = true;
-            RuntimeConfigFile::SetWidescreen(true);
-        }
-        if (ImGui::Selectable("4:3", !g_widescreen)) {
-            g_widescreen = false;
-            RuntimeConfigFile::SetWidescreen(false);
+void DrawDlssSettings() {
+    const AuroraDlssStatus status = aurora_get_dlss_status();
+    const bool interpolating = kFrameInterpolationTargetFps[static_cast<size_t>(g_frameInterpolationMode)] != 0;
+    static constexpr std::array<const char*, 6> kQualities{
+        "Off", "DLAA (full resolution)", "Quality", "Balanced", "Performance", "Ultra performance",
+    };
+    ImGui::BeginDisabled(!status.superResolution || interpolating);
+    if (ImGui::Combo("DLSS / FSR", &g_dlss, kQualities.data(), static_cast<int>(kQualities.size()))) {
+        ApplyDlss();
+        RuntimeConfigFile::SetDlss(g_dlss);
+    }
+    ImGui::EndDisabled();
+
+    const int most = std::clamp(static_cast<int>(status.maxGeneratedFrames), 1, 5);
+    static constexpr std::array<const char*, 6> kMultipliers{
+        "Off", "x2 (120 FPS)", "x3 (180 FPS)", "x4 (240 FPS)", "x5 (300 FPS)", "x6 (360 FPS)",
+    };
+    g_dlssFrameGeneration = std::clamp(g_dlssFrameGeneration, 0, 5);
+    ImGui::BeginDisabled(!status.frameGeneration || interpolating);
+    if (ImGui::BeginCombo("Frame Generation", kMultipliers[static_cast<size_t>(g_dlssFrameGeneration)])) {
+        for (int frames = 0; frames <= most; ++frames) {
+            if (ImGui::Selectable(kMultipliers[static_cast<size_t>(frames)], g_dlssFrameGeneration == frames)) {
+                g_dlssFrameGeneration = frames;
+                ApplyDlss();
+                RuntimeConfigFile::SetDlssFrameGeneration(static_cast<uint32_t>(frames));
+            }
         }
         ImGui::EndCombo();
     }
-    if (ImGui::Checkbox("Force aspect ratio", &g_forceAspect)) {
-        SetMkwForceAspect(g_forceAspect);
-        RuntimeConfigFile::SetForceAspect(g_forceAspect);
-    }
-    ImGui::TextDisabled("Keep the current aspect ratio with black bars when the window has another shape.");
-    ImGui::Separator();
-    struct EffectFlag {
-        const char* label;
-        uint32_t flag;
-    };
-    static constexpr std::array<EffectFlag, 1> kEffectFlags = {{
-        {"Disable bloom", 0x10u},
-    }};
-
-    for (const auto& effect : kEffectFlags) {
-        bool disabled = (g_disabledPostProcessingPaths & effect.flag) != 0;
-        if (ImGui::Checkbox(effect.label, &disabled)) {
-            if (disabled) {
-                g_disabledPostProcessingPaths |= effect.flag;
-            } else {
-                g_disabledPostProcessingPaths &= ~effect.flag;
-            }
-            RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
-            RuntimeConfigFile::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
+    ImGui::EndDisabled();
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
+    if (interpolating) {
+        ImGui::TextDisabled("Turn frame interpolation off to use DLSS.");
+    } else if (!status.superResolution && !status.frameGeneration) {
+        ImGui::TextDisabled("DLSS needs a GeForce RTX card, Direct3D 12 and the streamline folder next to the game.");
+    } else if (!status.frameGeneration) {
+        ImGui::TextDisabled("Frame Generation needs a GeForce RTX 40 or newer and hardware-accelerated GPU scheduling.");
+    } else if (g_dlssFrameGeneration > 0) {
+        if (status.generating) {
+            ImGui::TextDisabled("Active: %.1f frames shown per rendered frame.", status.presentedPerFrame);
+        } else {
+            ImGui::TextDisabled("Works in the missions, not in menus and videos.");
         }
     }
-    ImGui::TextDisabled("Applied when the next scene renderer is created.");
+    ImGui::PopTextWrapPos();
+}
+
+void DrawGraphicsSettings() {
+    g_displayMode = static_cast<int>(aurora_get_display_mode());
+    if (ImGui::BeginCombo("Picture", g_widescreen ? "Widescreen" : "Original 4:3")) {
+        for (const bool wide : {true, false}) {
+            if (ImGui::Selectable(wide ? "Widescreen" : "Original 4:3", g_widescreen == wide)) {
+                g_widescreen = wide;
+                LyokoVideo::SetWidescreen(wide);
+                RuntimeConfigFile::SetWidescreen(wide);
+            }
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::TextDisabled("Fills 16:9, 21:9 and 32:9 windows, showing more to the sides.\nVideos and the drawn scenes of Kadic stay 4:3.");
     ImGui::Separator();
     static constexpr const char* kDisplayModes[] = {
         "Windowed",
@@ -1185,13 +1210,14 @@ void DrawGraphicsSettings() {
             "Requests the closest native-resolution display mode to the output frame "
             "rate (60 Hz, or the frame interpolation target).");
     }
+    DrawDlssSettings();
     constexpr std::array<const char*, kFrameInterpolationTargetFps.size()> kFrameInterpolationModes{
         "Off", "120 FPS", "180 FPS", "240 FPS", "300 FPS", "360 FPS",
     };
     const char* currentFrameInterpolationMode =
         kFrameInterpolationModes[static_cast<size_t>(g_frameInterpolationMode)];
     bool frameInterpolationModeChanged = false;
-    if (ImGui::BeginCombo("Race frame interpolation (experimental)", currentFrameInterpolationMode)) {
+    if (ImGui::BeginCombo("Frame interpolation (experimental)", currentFrameInterpolationMode)) {
         for (int mode = 0; mode < static_cast<int>(kFrameInterpolationModes.size()); ++mode) {
             const bool selected = g_frameInterpolationMode == mode;
             if (ImGui::Selectable(kFrameInterpolationModes[static_cast<size_t>(mode)], selected)) {
@@ -1216,7 +1242,7 @@ void DrawGraphicsSettings() {
         }
     }
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 380.0f);
-    ImGui::TextDisabled("Frame interpolation is experimental, you might find visual artifacts");
+    ImGui::TextDisabled("Redraws the scene between frames, on any graphics card. Replaces DLSS while it is on.");
     ImGui::PopTextWrapPos();
 #if defined(__APPLE__)
     const bool metalFxSupported = aurora_is_metalfx_spatial_supported();
@@ -1726,7 +1752,7 @@ void DrawFpsOverlay() {
 
     const ImGuiIO& io = ImGui::GetIO();
     constexpr float kMargin = 10.0f;
-    const float top = g_topBarVisible ? ImGui::GetFrameHeight() + kMargin : kMargin;
+    const float top = kMargin;
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - kMargin, top), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
     ImGui::SetNextWindowBgAlpha(0.55f);
     constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_AlwaysAutoResize |
@@ -1782,7 +1808,7 @@ void DrawShaderCompilationStatus() {
     }
 
     constexpr float kMargin = 10.0f;
-    const float top = g_topBarVisible ? ImGui::GetFrameHeight() + kMargin : kMargin;
+    const float top = kMargin;
     ImGui::SetNextWindowPos(ImVec2(kMargin, top), ImGuiCond_Always);
     ImGui::SetNextWindowBgAlpha(0.55f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(7.0f, 4.0f));
@@ -1801,48 +1827,21 @@ void DrawShaderCompilationStatus() {
     ImGui::PopStyleVar();
 }
 
+const char* Tr(const char* english, const char* spanish, const char* french, const char* italian);
+
 void DrawStartupScreen() {
     if (!StartupScreenVisible()) {
         return;
     }
-
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(viewport->Pos, ImGuiCond_Always);
-    ImGui::SetNextWindowSize(viewport->Size, ImGuiCond_Always);
-    ImGui::SetNextWindowBgAlpha(1.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(0, 0, 0, 255));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration |
-                                        ImGuiWindowFlags_NoFocusOnAppearing |
-                                        ImGuiWindowFlags_NoInputs |
-                                        ImGuiWindowFlags_NoMove |
-                                        ImGuiWindowFlags_NoNav |
-                                        ImGuiWindowFlags_NoSavedSettings |
-                                        ImGuiWindowFlags_NoBringToFrontOnFocus;
-    if (ImGui::Begin("Wiicompiled Startup", nullptr, kFlags)) {
-        ImGui::SetWindowFontScale(1.25f);
-        const char* title = RuntimeConfigFile::WindowTitle();
-        const ImVec2 titleSize = ImGui::CalcTextSize(title);
-        const float startY = std::max(0.0f, (viewport->Size.y - titleSize.y) * 0.5f);
-        ImGui::SetCursorPos(ImVec2(std::max(0.0f, (viewport->Size.x - titleSize.x) * 0.5f), startY));
-        ImGui::TextUnformatted(title);
-        static uint32_t peak = 0;
-        const uint32_t queued = aurora_get_queued_pipeline_count();
-        peak = std::max(peak, queued);
-        ImGui::SetWindowFontScale(0.9f);
-        char line[64];
-        std::snprintf(line, sizeof(line), "Compiling shaders (%u left)", queued);
-        ImGui::SetCursorPos(ImVec2(std::max(0.0f, (viewport->Size.x - ImGui::CalcTextSize(line).x) * 0.5f),
-                                   startY + titleSize.y * 1.8f));
-        ImGui::TextUnformatted(line);
-        const float barWidth = std::min(360.0f, viewport->Size.x * 0.6f);
-        ImGui::SetCursorPos(ImVec2((viewport->Size.x - barWidth) * 0.5f, ImGui::GetCursorPosY() + 8.0f));
-        ImGui::ProgressBar(peak ? 1.0f - static_cast<float>(queued) / static_cast<float>(peak) : 0.0f,
-                           ImVec2(barWidth, 6.0f), "");
-    }
-    ImGui::End();
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor();
+    static uint32_t peak = 0;
+    const uint32_t queued = aurora_get_queued_pipeline_count();
+    peak = std::max(peak, queued);
+    char line[96];
+    std::snprintf(line, sizeof(line), "%s  (%u)",
+                  Tr("Preparing the shaders, only this time", "Preparando los shaders, solo esta vez",
+                     "Préparation des shaders, une seule fois", "Preparazione degli shader, solo questa volta"), queued);
+    LyokoMenu::Loading("CODE LYOKO", "QUEST FOR INFINITY", line,
+                       peak ? 1.0f - static_cast<float>(queued) / static_cast<float>(peak) : 0.0f);
 }
 
 bool BootShadersKnown() {
@@ -1870,18 +1869,6 @@ void UpdateBootShaderState() {
     }
 }
 
-void DrawExitPrompt() {
-    constexpr const char* kTitle = "Exit";
-    if (g_exitPromptOpen && !ImGui::IsPopupOpen(kTitle)) ImGui::OpenPopup(kTitle);
-    if (!ImGui::BeginPopupModal(kTitle, &g_exitPromptOpen, ImGuiWindowFlags_AlwaysAutoResize)) return;
-    ImGui::TextUnformatted("Quit the game?");
-    if (ImGui::Button("Exit", ImVec2(120.0f, 0.0f))) ExitForAuroraWindowClose();
-    ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(120.0f, 0.0f))) g_exitPromptOpen = false;
-    if (!g_exitPromptOpen) ImGui::CloseCurrentPopup();
-    ImGui::EndPopup();
-}
-
 void DrawRestartPrompt() {
     constexpr const char* kTitle = "Restart required";
     if (g_restartPromptOpen && !ImGui::IsPopupOpen(kTitle)) ImGui::OpenPopup(kTitle);
@@ -1895,106 +1882,7 @@ void DrawRestartPrompt() {
     ImGui::EndPopup();
 }
 
-void DrawTopBar() {
-    if (!g_topBarVisible) {
-        return;
-    }
-
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::GetBackgroundDrawList()->AddRectFilled(viewport->Pos,
-        ImVec2(viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y),
-        IM_COL32(0, 0, 0, 70));
-    constexpr float kHintMargin = 10.0f;
-    ImGui::SetNextWindowPos(ImVec2(viewport->Pos.x + viewport->Size.x * 0.5f,
-                                 viewport->Pos.y + ImGui::GetFrameHeight() + kHintMargin),
-                            ImGuiCond_Always, ImVec2(0.5f, 0.0f));
-    ImGui::SetNextWindowBgAlpha(0.55f);
-    if (ImGui::Begin("Settings input hint", nullptr,
-                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                     ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
-                     ImGuiWindowFlags_NoFocusOnAppearing)) {
-        for (const char* line : {"Settings open - game controls disabled.",
-                                 "Press F10 to return to the game."}) {
-            ImGui::SetCursorPosX((ImGui::GetWindowWidth() - ImGui::CalcTextSize(line).x) * 0.5f);
-            ImGui::TextUnformatted(line);
-        }
-    }
-    ImGui::End();
-    if (!ImGui::BeginMainMenuBar()) return;
-
-    ImGui::TextUnformatted("WiiCompiled");
-    ImGui::Separator();
-    const auto resolutionIt = std::find_if(kResolutions.begin(), kResolutions.end(), [](const ResolutionItem& item) {
-        return std::fabs(item.scale - g_resolutionScale) < 0.001f;
-    });
-    const char* resolutionLabel = resolutionIt != kResolutions.end() ? resolutionIt->label : "Custom";
-    const std::string resolutionMenuLabel = std::string("Resolution: ") + resolutionLabel;
-    if (ImGui::BeginMenu(resolutionMenuLabel.c_str())) {
-        for (const auto& resolution : kResolutions) {
-            const bool selected = std::fabs(resolution.scale - g_resolutionScale) < 0.001f;
-            const bool disabled = IsHighFrameRateMode() && IsHighResolutionScale(resolution.scale);
-            ImGui::BeginDisabled(disabled);
-            const bool clicked = ImGui::MenuItem(resolution.label, nullptr, selected);
-            ImGui::EndDisabled();
-            if (clicked) {
-                SetResolutionScale(resolution.scale);
-            }
-        }
-        ImGui::EndMenu();
-    }
-
-    if (ImGui::BeginMenu("Graphics")) {
-        DrawGraphicsSettings();
-        ImGui::EndMenu();
-    }
-
-    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, viewport->Size.y * 0.75f));
-    if (ImGui::BeginMenu("Controller settings")) {
-        DrawControllerSettings();
-        // Nest capture under this menu so opening/closing the modal preserves
-        // the settings popup and its current port and scroll position.
-        DrawRebindPrompt();
-        ImGui::EndMenu();
-    }
-
-    const std::string audioLabel = g_audioMuted
-        ? "Audio: Muted"
-        : "Audio: " + std::to_string(g_audioVolumePercent) + "%";
-    // Keep the popup ID stable while the Master slider changes the visible
-    // label. Without the ### suffix, ImGui treats every new percentage as a
-    // different menu and closes the popup on the first drag update.
-    const std::string audioMenuLabel = audioLabel + "###AudioSettingsMenu";
-    if (ImGui::BeginMenu(audioMenuLabel.c_str())) {
-        DrawAudioSettings();
-        DrawRebindPrompt();
-        ImGui::EndMenu();
-    }
-
-    if (ImGui::BeginMenu("Discord")) {
-        bool discord = DiscordPresence::Enabled();
-        if (ImGui::Checkbox("Show what you're playing on Discord", &discord)) {
-            DiscordPresence::SetEnabled(discord);
-            RuntimeConfigFile::SetDiscordPresenceEnabled(discord);
-        }
-        ImGui::TextDisabled("Mods like rich-presence add detail on top of this.");
-        ImGui::EndMenu();
-    }
-
-    debug_overlay::DrawModMenus();
-
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const float hideWidth = ImGui::CalcTextSize("Hide (F10)").x + style.FramePadding.x * 2.0f;
-    const float exitWidth = ImGui::CalcTextSize("X").x + style.FramePadding.x * 2.0f;
-    ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(),
-                                  ImGui::GetWindowWidth() - hideWidth - exitWidth - style.ItemSpacing.x - 8.0f));
-    if (ImGui::MenuItem("Hide (F10)")) {
-        SetTopBarVisible(false);
-    }
-    if (ImGui::MenuItem("X")) {
-        g_exitPromptOpen = true;
-    }
-    ImGui::EndMainMenuBar();
-}
+#include "settings_pages.inc"
 
 // Steam's desktop layout maps B to Escape on Valve controllers.
 bool ValveControllerConnected() {
@@ -2056,8 +1944,15 @@ void PersistDisplayModeIfChanged() {
 }
 
 void ApplyInputBlockState() {
-    const bool blocked = controller_mapping_wizard::IsActive() || g_rebind.active ||
-                         g_exitPromptOpen || g_restartPromptOpen || g_topBarVisible || StartupScreenVisible();
+    // what closed the menu must be let go before the game sees it
+    static bool letGo = true;
+    if (g_topBarVisible) {
+        letGo = false;
+    } else if (!letGo) {
+        letGo = !LyokoMenu::InputHeld();
+    }
+    const bool blocked = controller_mapping_wizard::IsActive() || g_rebind.active || !letGo ||
+                         g_restartPromptOpen || g_topBarVisible || StartupScreenVisible();
     PADBlockInput(blocked);
     InputBindings::SetInputBlocked(blocked);
 }
@@ -2082,6 +1977,7 @@ void InitializeRuntimeSettings() noexcept {
     const uint32_t targetFps = kFrameInterpolationTargetFps[static_cast<size_t>(g_frameInterpolationMode)];
     LimitResolutionForFrameRate();
     aurora_set_frame_interpolation_fps(targetFps);
+    ApplyDlss();
     aurora_set_display_mode(static_cast<AuroraDisplayMode>(g_displayMode));
     g_displayMode = static_cast<int>(aurora_get_display_mode());
     aurora_set_disable_copy_filter(g_disableCopyFilter);
@@ -2108,6 +2004,7 @@ void HandleEvents(const AuroraEvent* events) noexcept {
             continue;
         }
         controller_mapping_wizard::HandleSdlEvent(ev->sdl);
+        LyokoMenu::HandleEvent(ev->sdl);
         if (g_rebind.active && (IsToggleKey(ev->sdl, SDL_SCANCODE_BACKSPACE) ||
                                 IsToggleKey(ev->sdl, SDL_SCANCODE_DELETE))) {
             CompleteRebind(g_rebind.kind == RebindKind::Controller ? PAD_NATIVE_BUTTON_DISABLED
@@ -2132,12 +2029,12 @@ void HandleEvents(const AuroraEvent* events) noexcept {
         if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_ESCAPE)) {
             if (g_restartPromptOpen) {
                 g_restartPromptOpen = false;
-            } else if (g_exitPromptOpen) {
-                g_exitPromptOpen = false;
+            } else if (g_classicSettings) {
+                g_classicSettings = false;
             } else if (g_topBarVisible) {
-                SetTopBarVisible(false);
-            } else if (!ValveControllerConnected()) {
-                g_exitPromptOpen = true;
+                if (!g_capture.active) SetTopBarVisible(false);
+            } else if (g_f10Menu && !ValveControllerConnected()) {
+                SetTopBarVisible(true);
             }
             ApplyInputBlockState();
         }
@@ -2148,6 +2045,8 @@ void HandleEvents(const AuroraEvent* events) noexcept {
 }
 
 void ReleaseControllers() noexcept {
+    LyokoTextures::Shutdown();
+    LyokoDlssSetup::Shutdown();
     // Aurora drives the LED white on first PADRead and never clears it, and the
     // exit paths terminate the process outright, so do it here.
     bool queued = false;
@@ -2172,6 +2071,7 @@ void ReleaseControllers() noexcept {
 void Draw() noexcept {
     // ImGui is only touched on this thread; the render worker replays a frozen copy.
     ApplyConfiguredMappings();
+    LyokoTextures::Update();
     PersistDisplayModeIfChanged();
     UpdateCursorAutoHide();
     UpdateBootShaderState();
@@ -2180,17 +2080,34 @@ void Draw() noexcept {
         DrawShaderCompilationStatus();
     }
     DrawFpsOverlay();
-    DrawTopBar();
-    DrawExitPrompt();
+    TestMenu();
+    DrawMenu();
+    DrawTexturesNotice();
     DrawRestartPrompt();
     controller_mapping_wizard::Draw();
     ApplyInputBlockState();
     DrawStartupScreen();
 }
 
+bool MenuOpen() noexcept { return g_topBarVisible; }
+
 bool StartupScreenVisible() noexcept {
-    static const bool precompile = RuntimeConfigFile::PrecompileShaders(false);
+    static const bool precompile = RuntimeConfigFile::PrecompileShaders(true);
     return precompile && !g_bootShadersReady.load(std::memory_order_acquire) && !BootShadersKnown();
+}
+
+void PrecompileShaders() {
+    // The first frames queue the catalogue; from then on the queue only shrinks.
+    for (int frame = 0; frame < 3 || StartupScreenVisible(); ++frame) {
+        UpdateAuroraAndProcessEvents();
+        if (aurora_begin_frame()) {
+            if (frame >= 2) {
+                Draw();
+            }
+            aurora_end_frame();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(8));
+    }
 }
 
 void NotifyStrapInputAccepted() noexcept {

@@ -150,7 +150,7 @@ public static class StepProvenance
             if (files.Count == 0) return null;
             var manifest = new StringBuilder();
             foreach (var (name, hash) in files) manifest.Append(hash).Append("  ").Append(name).Append('\n');
-            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(manifest.ToString()))).ToLowerInvariant();
+            return Convert.ToHexString(Translator.Core.Sha256.HashData(Encoding.UTF8.GetBytes(manifest.ToString()))).ToLowerInvariant();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -343,7 +343,7 @@ public static class StepProvenance
     private static string Sha256OfFile(string path)
     {
         using var stream = File.OpenRead(path);
-        return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+        return Convert.ToHexString(Translator.Core.Sha256.HashData(stream)).ToLowerInvariant();
     }
 }
 
