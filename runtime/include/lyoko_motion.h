@@ -28,7 +28,8 @@ Sample Poll(uint32_t port, float dt);
 
 // Yumi's tightrope: the game is reading the remote's roll right now
 bool Balancing() noexcept;
-// Aelita's telekinesis: a swing throws what she holds to that side
-bool Throwing() noexcept;
+// Odd's wall-to-wall jump (0x800AB58C): clinging to a wall waiting for a horizontal swing + A (or Z)
+bool WallJumping() noexcept;
+bool WallJumpUsesZ() noexcept;
 
 } // namespace LyokoMotion

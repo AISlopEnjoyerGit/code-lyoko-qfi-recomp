@@ -734,6 +734,18 @@ void ControlsPage() {
                              "Appuyez sur le stick droit pour recentrer le pointeur.", "Premi la levetta destra per riportare il puntatore al centro."))) {
         RuntimeConfigFile::SetStickAimSpeed(stick);
     }
+
+    LyokoMenu::Section(Tr("GESTURES", "GESTOS", "GESTES", "GESTI"));
+    bool autoWallJump = RuntimeConfigFile::AutoWallJump();
+    if (LyokoMenu::Toggle(Tr("Auto wall-jump (Odd)", "Salto entre paredes automático (Odd)",
+                             "Saut mural automatique (Odd)", "Salto tra pareti automatico (Odd)"),
+                          &autoWallJump,
+                          Tr("Hold Power (C), Jump or Swing to climb wall to wall automatically. Off, hold Jump and swing sideways on each wall.",
+                             "Mantén Poder (C), Saltar o Sacudir para escalar pared a pared automáticamente. Apagado, mantén Saltar y sacude a los lados en cada pared.",
+                             "Maintenez Pouvoir (C), Sauter ou Secouer pour grimper automatiquement de mur en mur. Désactivé, maintenez Sauter et secouez sur les côtés à chaque mur.",
+                             "Tieni premuto Potere (C), Salta o Scuoti per arrampicarti automaticamente da una parete all'altra. Disattivato, tieni premuto Salta e scuoti di lato su ogni parete."))) {
+        RuntimeConfigFile::SetAutoWallJump(autoWallJump);
+    }
     if (assigned >= 0) {
         LyokoMenu::Section(Tr("GAMEPAD BUTTONS", "BOTONES DEL MANDO", "BOUTONS DE LA MANETTE", "PULSANTI DEL CONTROLLER"));
         uint32_t count = 0, altCount = 0;

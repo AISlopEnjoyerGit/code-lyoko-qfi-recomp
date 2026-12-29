@@ -2,6 +2,7 @@
 
 #include "guest_abi/guest_region.h"
 #include "guest_hook_api.h"
+#include "memory.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
 
@@ -18,16 +19,30 @@
 namespace LyokoMotion {
 namespace {
 
-// Run once per frame while the character is on the rope / holds something with her mind
+// Run once per frame while Yumi is on the tightrope / Odd is clinging to a wall-jump wall
 constexpr uint32_t kBalanceUpdate = 0x800ABDD8u;
-constexpr uint32_t kTelekinesisUpdate = 0x800AB58Cu;
+constexpr uint32_t kWallJumpUpdate = 0x800AB58Cu;
+constexpr uint32_t kWallJumpExit = 0x800AB6A8u;
+constexpr uint32_t kWallJumpUseZ = 0x804D41E0u;
 constexpr uint64_t kStateLifetimeMs = 150;
 
 std::atomic<uint64_t> g_balanceMs{0};
-std::atomic<uint64_t> g_telekinesisMs{0};
+std::atomic<uint64_t> g_wallJumpMs{0};
+std::atomic<bool> g_wallJumpUseZ{false};
 
 bool Stamp(CpuContext*, const GuestHooks::HookCall&, void* clock) {
     static_cast<std::atomic<uint64_t>*>(clock)->store(SDL_GetTicks(), std::memory_order_relaxed);
+    return true;
+}
+
+bool StampWallJump(CpuContext*, const GuestHooks::HookCall&, void*) {
+    g_wallJumpUseZ.store(Memory::Read32(kWallJumpUseZ) != 0, std::memory_order_relaxed);
+    g_wallJumpMs.store(SDL_GetTicks(), std::memory_order_relaxed);
+    return true;
+}
+
+bool ClearWallJump(CpuContext*, const GuestHooks::HookCall&, void*) {
+    g_wallJumpMs.store(0, std::memory_order_relaxed);
     return true;
 }
 
@@ -125,8 +140,12 @@ bool Balancing() noexcept {
     return Recent(g_balanceMs);
 }
 
-bool Throwing() noexcept {
-    return Recent(g_telekinesisMs);
+bool WallJumping() noexcept {
+    return Recent(g_wallJumpMs);
+}
+
+bool WallJumpUsesZ() noexcept {
+    return g_wallJumpUseZ.load(std::memory_order_relaxed);
 }
 
 void Install() {
@@ -134,7 +153,8 @@ void Install() {
         return;
     }
     if (!GuestHooks::AddHook(kBalanceUpdate, GuestHooks::HookKind::Pre, Stamp, &g_balanceMs) ||
-        !GuestHooks::AddHook(kTelekinesisUpdate, GuestHooks::HookKind::Pre, Stamp, &g_telekinesisMs)) {
+        !GuestHooks::AddHook(kWallJumpUpdate, GuestHooks::HookKind::Pre, StampWallJump, nullptr) ||
+        !GuestHooks::AddHook(kWallJumpExit, GuestHooks::HookKind::Pre, ClearWallJump, nullptr)) {
         RT_LOG(RT_TAG_RUNTIME) << "[lyoko] gesture hooks missing" << std::endl;
     }
 }

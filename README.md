@@ -45,6 +45,7 @@ None of the programs is signed. The source of everything they do is here.
   them only if you ask for it, during the setup or later in the game's menu. Neither company makes them for Linux or macOS.
 - DualSense, DualShock 4 and Xbox controllers, with vibration. The Wii Remote's gestures are on the sticks and buttons, or on the
   motion sensors of a PlayStation controller, which the menu can switch off. Keyboard and mouse, with keys that can be changed.
+  Odd's wall-to-wall jump climbs automatically while holding Power (`C`), Jump or Swing (toggleable under Controls).
 - Shaders compiled before the first start, so that the game does not stop for them later.
 
 ## How far it has been tested
@@ -111,7 +112,7 @@ partir de tu propio disco.
 3. Elige tu copia y espera a que se cree. Solo ocurre la primera vez. También se crean las texturas HD, si no las desactivas, y en Windows
    ofrece DLSS o FSR. Todo eso se puede añadir más tarde en el menú del juego.
 
-En el juego, `F10`, `Esc` o pulsar los dos sticks abre el menú: idioma, imagen, texturas HD, DLSS y FSR, controles y sonido.
+En el juego, `F10`, `Esc` o pulsar los dos sticks abre el menú: idioma, imagen, texturas HD, DLSS y FSR, controles (incluido el salto entre paredes automático de Odd) y sonido.
 
 La versión de Windows se ha probado en un solo PC. Un programa ha arrancado 36 misiones, con jefes y Skid, y ha jugado cerca de minuto y medio de cada una, con
 Direct3D 12 y con Vulkan, sin cierres. Nadie ha terminado todavía el juego de principio a fin con este port, ni lo ha probado en tarjetas AMD o

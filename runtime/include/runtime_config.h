@@ -114,6 +114,7 @@ struct RuntimeUserConfig {
     std::optional<bool> motionAim;
     std::optional<int32_t> motionAimSpeed;
     std::optional<int32_t> stickAimSpeed;
+    std::optional<bool> autoWallJump;
     std::optional<bool> motionTrick;
     std::optional<int32_t> motionTrickSensitivity;
     std::optional<int32_t> muteHotkey;
@@ -421,6 +422,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.motionTrick = FindConfigValue<bool>(document, "controller", "motion_trick");
     config.motionControls = FindConfigValue<bool>(document, "controller", "motion_controls");
     config.motionAim = FindConfigValue<bool>(document, "controller", "motion_aim");
+    config.autoWallJump = FindConfigValue<bool>(document, "controller", "auto_wall_jump");
     if (const auto value = FindConfigInt(document, "controller", "motion_aim_speed"); value && *value >= 1 && *value <= 5) {
         config.motionAimSpeed = static_cast<int32_t>(*value);
     }
@@ -919,6 +921,16 @@ inline int32_t StickAimSpeed() {
 inline bool SetStickAimSpeed(int32_t value) {
     Mutable().stickAimSpeed = value;
     return WriteSetting("controller", "stick_aim_speed", std::to_string(value));
+}
+
+// Odd's wall-to-wall jump: hold C, Jump or Swing to climb automatically
+inline bool AutoWallJump() {
+    return Get().autoWallJump.value_or(true);
+}
+
+inline bool SetAutoWallJump(bool value) {
+    Mutable().autoWallJump = value;
+    return WriteSetting("controller", "auto_wall_jump", value ? "true" : "false");
 }
 
 inline bool MotionTrickEnabled(bool fallback = false) {

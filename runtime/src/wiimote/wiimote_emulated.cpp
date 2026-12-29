@@ -56,6 +56,8 @@ constexpr int kStickThreshold = 0x30;
 // pointer fields are c stick units x16
 constexpr int kPointerScale = 16;
 constexpr uint8_t kTriggerThreshold = 0x80;
+// Special Input::swing value (above LyokoMotion::Direction 0..4) for continuous horizontal wall-jump shake
+constexpr int kHorizontalShake = 5;
 
 struct Input {
     uint16_t buttons = 0;
@@ -66,7 +68,7 @@ struct Input {
     bool nunchukShake = false;
     int stickX = 0; // -100..100
     int stickY = 0;
-    int swing = 0; // LyokoMotion::Direction, 0 = the next in turn
+    int swing = 0; // LyokoMotion::Direction, 0 = the next in turn, kHorizontalShake = wall-jump auto-swing
     int roll = 0;  // degrees clockwise
 };
 
@@ -265,8 +267,17 @@ Input SampleNunchukInput(size_t slot) {
         if (down(action)) in.buttons |= button;
     }
     if (down(LyokoKeys::Attack) || down(LyokoKeys::Swing)) in.shake = true;
-    if (in.shake && in.swing == 0 && LyokoMotion::Throwing() && std::abs(in.stickX) > 40) {
-        in.swing = static_cast<int>(in.stickX > 0 ? LyokoMotion::Direction::Right : LyokoMotion::Direction::Left);
+    if (LyokoMotion::WallJumping()) {
+        if (RuntimeConfigFile::AutoWallJump()) {
+            const uint16_t jumpButton = LyokoMotion::WallJumpUsesZ() ? kZ : kA;
+            if (in.shake || (in.buttons & (kC | kA | jumpButton)) != 0) {
+                in.buttons |= jumpButton;
+                in.shake = true;
+                in.swing = kHorizontalShake;
+            }
+        } else if (in.shake && in.swing == 0) {
+            in.swing = static_cast<int>(in.stickX < 0 ? LyokoMotion::Direction::Left : LyokoMotion::Direction::Right);
+        }
     }
     if (LyokoMotion::Balancing()) {
         const float roll = motion.roll + static_cast<float>(in.stickX) / 100.0f * kStickRoll;
@@ -602,6 +613,11 @@ private:
         constexpr int kWindUp = 36; // 1.4 g
         constexpr unsigned kWindTicks = 6, kPeakTicks = 3, kReturnTicks = 17, kSwingTicks = 28, kShakeTicks = 6;
         m_swingX = m_swingZ = 0;
+        if (in.swing == kHorizontalShake) {
+            m_swingTick = 0;
+            m_swingX = (m_shakeTick++ / kShakeTicks) % 2 == 0 ? kPeak : -kPeak;
+            return;
+        }
         if (m_swingTick == 0) {
             if (!in.shake) return;
             m_swingDirection = static_cast<uint8_t>(in.swing);

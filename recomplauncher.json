@@ -153,6 +153,14 @@
         { "label": "x6", "set": { "video/dlss_frame_generation": "5" } }
       ],
       "defaults": { "video/dlss_frame_generation": "0" }
+    },
+    {
+      "id": "auto_wall_jump", "label": "Auto wall-jump (Odd)", "group": "Controls", "help": "Hold Power (C), Jump or Swing to climb wall to wall automatically.",
+      "choices": [
+        { "label": "On", "set": { "controller/auto_wall_jump": "true" } },
+        { "label": "Off", "set": { "controller/auto_wall_jump": "false" } }
+      ],
+      "defaults": { "controller/auto_wall_jump": "true" }
     }
   ],
   "saves": ["{data}/user/NAND/title/00010004/524c4b50/data"],
