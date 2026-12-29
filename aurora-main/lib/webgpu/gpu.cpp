@@ -57,7 +57,11 @@ static AuroraSampler g_Resampler = SAMPLER_BILINEAR;
 static wgpu::BindGroupLayout g_ResampleBindGroupLayout;
 static wgpu::RenderPipeline g_ResamplePipeline;
 static wgpu::Buffer g_ResampleUniformBuffer;
+static wgpu::BindGroup g_ResampleBindGroup;
+static WGPUTextureView g_ResampleBindGroupView = nullptr;
+static WGPUSampler g_ResampleBindGroupSampler = nullptr;
 static TextureWithSampler g_resampledFrameBuffer;
+static wgpu::BindGroup g_ResampledCopyBindGroup;
 
 static wgpu::Adapter g_adapter;
 wgpu::Instance g_instance;
@@ -669,6 +673,9 @@ void create_resample_pipeline() {
 }
 
 wgpu::BindGroup create_copy_bind_group(const TextureWithSampler& source) {
+  if (&source == &g_resampledFrameBuffer && g_ResampledCopyBindGroup) {
+    return g_ResampledCopyBindGroup;
+  }
   const std::array bindGroupEntries{
       wgpu::BindGroupEntry{
           .binding = 0,
@@ -694,6 +701,8 @@ const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& en
   if (!g_resampledFrameBuffer.view || g_resampledFrameBuffer.size.width != width ||
       g_resampledFrameBuffer.size.height != height || g_resampledFrameBuffer.format != source.format) {
     g_resampledFrameBuffer = create_render_texture(width, height, false);
+    g_ResampledCopyBindGroup = {};
+    g_ResampledCopyBindGroup = create_copy_bind_group(g_resampledFrameBuffer);
   }
 
   const ResampleUniformBlock uniform{
@@ -704,27 +713,32 @@ const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& en
   AURORA_ASSERT(gfx::render_worker::is_worker_thread(), "Present resample queue write must run on the render worker");
   g_queue.WriteBuffer(g_ResampleUniformBuffer, 0, &uniform, sizeof(uniform));
 
-  const std::array bindGroupEntries{
-      wgpu::BindGroupEntry{
-          .binding = 0,
-          .buffer = g_ResampleUniformBuffer,
-          .size = AURORA_ALIGN(sizeof(ResampleUniformBlock), 16),
-      },
-      wgpu::BindGroupEntry{
-          .binding = 1,
-          .sampler = source.sampler,
-      },
-      wgpu::BindGroupEntry{
-          .binding = 2,
-          .textureView = source.view,
-      },
-  };
-  const wgpu::BindGroupDescriptor bindGroupDescriptor{
-      .layout = g_ResampleBindGroupLayout,
-      .entryCount = bindGroupEntries.size(),
-      .entries = bindGroupEntries.data(),
-  };
-  const auto bindGroup = g_device.CreateBindGroup(&bindGroupDescriptor);
+  if (!g_ResampleBindGroup || g_ResampleBindGroupView != source.view.Get() ||
+      g_ResampleBindGroupSampler != source.sampler.Get()) {
+    const std::array bindGroupEntries{
+        wgpu::BindGroupEntry{
+            .binding = 0,
+            .buffer = g_ResampleUniformBuffer,
+            .size = AURORA_ALIGN(sizeof(ResampleUniformBlock), 16),
+        },
+        wgpu::BindGroupEntry{
+            .binding = 1,
+            .sampler = source.sampler,
+        },
+        wgpu::BindGroupEntry{
+            .binding = 2,
+            .textureView = source.view,
+        },
+    };
+    const wgpu::BindGroupDescriptor bindGroupDescriptor{
+        .layout = g_ResampleBindGroupLayout,
+        .entryCount = bindGroupEntries.size(),
+        .entries = bindGroupEntries.data(),
+    };
+    g_ResampleBindGroup = g_device.CreateBindGroup(&bindGroupDescriptor);
+    g_ResampleBindGroupView = source.view.Get();
+    g_ResampleBindGroupSampler = source.sampler.Get();
+  }
 
   const std::array attachments{
       wgpu::RenderPassColorAttachment{
@@ -741,7 +755,7 @@ const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& en
   };
   const auto pass = encoder.BeginRenderPass(&renderPassDescriptor);
   pass.SetPipeline(g_ResamplePipeline);
-  pass.SetBindGroup(0, bindGroup, 0, nullptr);
+  pass.SetBindGroup(0, g_ResampleBindGroup, 0, nullptr);
   pass.SetViewport(0.f, 0.f, static_cast<float>(width), static_cast<float>(height), 0.f, 1.f);
   pass.Draw(3);
   pass.End();
@@ -1178,6 +1192,10 @@ void shutdown() {
   g_ResampleBindGroupLayout = {};
   g_ResamplePipeline = {};
   g_ResampleUniformBuffer = {};
+  g_ResampleBindGroup = {};
+  g_ResampleBindGroupView = nullptr;
+  g_ResampleBindGroupSampler = nullptr;
+  g_ResampledCopyBindGroup = {};
   g_resampledFrameBuffer = {};
   g_frameBuffer = {};
   g_frameBufferResolved = {};

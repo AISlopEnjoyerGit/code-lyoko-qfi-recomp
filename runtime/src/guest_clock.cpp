@@ -132,4 +132,45 @@ void SetElapsedNs(uint64_t ns)
     Reanchor(ns);
 }
 
+bool WallSchedule(Clock::time_point guestBase, Clock::duration guestInterval,
+                  uint64_t& wallBaseNanos, uint64_t& wallIntervalNanos)
+{
+    if (!Deterministic()) {
+        const auto baseCount =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(guestBase.time_since_epoch()).count();
+        const auto intervalCount =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(guestInterval).count();
+        if (baseCount <= 0 || intervalCount <= 0) {
+            return false;
+        }
+        wallBaseNanos = static_cast<uint64_t>(baseCount);
+        wallIntervalNanos = static_cast<uint64_t>(intervalCount);
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(g_anchorMutex);
+    if (g_speed <= 0.0) {
+        return false;
+    }
+    const int64_t guestBaseNs =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(guestBase - g_origin).count();
+    const int64_t guestIntervalNs =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(guestInterval).count();
+    if (guestIntervalNs <= 0) {
+        return false;
+    }
+    const int64_t deltaNs = static_cast<int64_t>(
+        static_cast<double>(guestBaseNs - static_cast<int64_t>(g_anchorNs)) / g_speed);
+    const auto wallBase = g_anchorWall + std::chrono::nanoseconds(deltaNs);
+    const int64_t wallBaseCount =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(wallBase.time_since_epoch()).count();
+    const int64_t wallIntervalCount =
+        static_cast<int64_t>(static_cast<double>(guestIntervalNs) / g_speed);
+    if (wallBaseCount <= 0 || wallIntervalCount <= 0) {
+        return false;
+    }
+    wallBaseNanos = static_cast<uint64_t>(wallBaseCount);
+    wallIntervalNanos = static_cast<uint64_t>(wallIntervalCount);
+    return true;
+}
+
 } // namespace GuestClock

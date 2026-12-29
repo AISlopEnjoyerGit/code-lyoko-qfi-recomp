@@ -277,38 +277,42 @@ void wait_until(uint64_t deadlineNanos) noexcept {
   }
   const PresentClock::time_point deadline{std::chrono::nanoseconds{deadlineNanos}};
   // Spin tail covering the waitable timer's wakeup jitter.
-  constexpr auto SpinWindow = std::chrono::microseconds(400);
+  constexpr auto SpinWindow = std::chrono::microseconds(750);
   auto now = PresentClock::now();
   if (now >= deadline) {
     return;
   }
-  const auto timerDeadline = deadline - now > SpinWindow ? deadline - SpinWindow : deadline;
+  if (deadline - now > SpinWindow) {
+    const auto timerDeadline = deadline - SpinWindow;
 #if defined(_WIN32)
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
 #endif
-  struct HighResolutionTimer {
-    HANDLE handle = ::CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                                             TIMER_MODIFY_STATE | SYNCHRONIZE);
-    ~HighResolutionTimer() {
-      if (handle != nullptr) {
-        ::CloseHandle(handle);
+    struct HighResolutionTimer {
+      HANDLE handle = ::CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                               TIMER_MODIFY_STATE | SYNCHRONIZE);
+      ~HighResolutionTimer() {
+        if (handle != nullptr) {
+          ::CloseHandle(handle);
+        }
       }
-    }
-  };
-  static thread_local HighResolutionTimer timer;
-  if (timer.handle != nullptr && timerDeadline > now) {
-    const auto remaining = std::chrono::duration_cast<std::chrono::duration<int64_t, std::ratio<1, 10000000>>>(
-        timerDeadline - now);
-    LARGE_INTEGER due{};
-    due.QuadPart = -std::max<int64_t>(remaining.count(), 1);
-    if (::SetWaitableTimerEx(timer.handle, &due, 0, nullptr, nullptr, nullptr, 0) != FALSE) {
-      ::WaitForSingleObject(timer.handle, INFINITE);
-    }
-  } else
+    };
+    static thread_local HighResolutionTimer timer;
+    if (timer.handle != nullptr) {
+      const auto remaining = std::chrono::duration_cast<std::chrono::duration<int64_t, std::ratio<1, 10000000>>>(
+          timerDeadline - now);
+      LARGE_INTEGER due{};
+      due.QuadPart = -std::max<int64_t>(remaining.count(), 1);
+      if (::SetWaitableTimerEx(timer.handle, &due, 0, nullptr, nullptr, nullptr, 0) != FALSE) {
+        ::WaitForSingleObject(timer.handle, INFINITE);
+      } else {
+        std::this_thread::sleep_until(timerDeadline);
+      }
+    } else
 #endif
-  {
-    std::this_thread::sleep_until(timerDeadline);
+    {
+      std::this_thread::sleep_until(timerDeadline);
+    }
   }
   while (PresentClock::now() < deadline) {
 #if defined(_WIN32)

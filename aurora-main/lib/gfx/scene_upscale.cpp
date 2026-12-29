@@ -69,12 +69,19 @@ struct {
   wgpu::RenderPipeline pipeline;
   wgpu::BindGroupLayout layout;
   wgpu::Sampler sampler;
+  wgpu::Buffer compositeUniform;
+  wgpu::BindGroup compositeBindGroup;
+  std::weak_ptr<Targets> compositeTargets;
+  bool compositeUpscale = false;
   bool upscaled = false;
   std::shared_ptr<Targets> open;
   int hudPasses = -1; // copies made of the EFB, before and after the HUD; -1: nobody asks for the picture without HUD
   bool hudlessReady = false;
   wgpu::RenderPipeline hudlessPipeline;
   wgpu::BindGroupLayout hudlessLayout;
+  wgpu::Buffer hudlessUniform;
+  wgpu::BindGroup hudlessBindGroup;
+  std::weak_ptr<Targets> hudlessTargets;
 } g_worker;
 
 float ratio(int quality) {
@@ -526,6 +533,7 @@ bool prepare_hudless(Task& task) {
     };
     targets.beforeHud = webgpu::g_device.CreateTexture(&desc);
     targets.afterHud = webgpu::g_device.CreateTexture(&desc);
+    g_worker.hudlessBindGroup = {};
   }
   if ((!targets.hudless.texture || targets.hudless.width != surface.width || targets.hudless.height != surface.height) &&
       !up::create_shared_texture(targets.hudless, surface.width, surface.height, surface.format, false, "Picture without HUD")) {
@@ -638,26 +646,30 @@ void encode_hudless(wgpu::CommandEncoder& cmd, const Viewport& shown, const std:
   auto& targets = *g_worker.task->targets;
   const auto& picture = g_worker.task->picture;
   const std::array<float, 8> area{picture.left, picture.top, picture.width, picture.height, 0.f, 0.f, 0.f, 0.f};
-  const wgpu::BufferDescriptor bufferDesc{
-      .label = "Picture without HUD",
-      .usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst,
-      .size = sizeof(area),
-      .mappedAtCreation = true,
-  };
-  const auto buffer = webgpu::g_device.CreateBuffer(&bufferDesc);
-  std::memcpy(buffer.GetMappedRange(0, sizeof(area)), area.data(), sizeof(area));
-  buffer.Unmap();
-  const std::array entries{
-      wgpu::BindGroupEntry{.binding = 0, .textureView = targets.beforeHud.CreateView()},
-      wgpu::BindGroupEntry{.binding = 1, .textureView = targets.afterHud.CreateView()},
-      wgpu::BindGroupEntry{.binding = 2, .buffer = buffer, .size = sizeof(area)},
-  };
-  const wgpu::BindGroupDescriptor groupDesc{
-      .label = "Picture without HUD",
-      .layout = g_worker.hudlessLayout,
-      .entryCount = entries.size(),
-      .entries = entries.data(),
-  };
+  if (!g_worker.hudlessUniform) {
+    const wgpu::BufferDescriptor bufferDesc{
+        .label = "Picture without HUD",
+        .usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst,
+        .size = sizeof(area),
+    };
+    g_worker.hudlessUniform = webgpu::g_device.CreateBuffer(&bufferDesc);
+  }
+  webgpu::g_queue.WriteBuffer(g_worker.hudlessUniform, 0, area.data(), sizeof(area));
+  if (!g_worker.hudlessBindGroup || g_worker.hudlessTargets.lock() != g_worker.task->targets) {
+    const std::array entries{
+        wgpu::BindGroupEntry{.binding = 0, .textureView = targets.beforeHud.CreateView()},
+        wgpu::BindGroupEntry{.binding = 1, .textureView = targets.afterHud.CreateView()},
+        wgpu::BindGroupEntry{.binding = 2, .buffer = g_worker.hudlessUniform, .size = sizeof(area)},
+    };
+    const wgpu::BindGroupDescriptor groupDesc{
+        .label = "Picture without HUD",
+        .layout = g_worker.hudlessLayout,
+        .entryCount = entries.size(),
+        .entries = entries.data(),
+    };
+    g_worker.hudlessBindGroup = webgpu::g_device.CreateBindGroup(&groupDesc);
+    g_worker.hudlessTargets = g_worker.task->targets;
+  }
   up::begin_access(targets.hudless);
   const wgpu::RenderPassColorAttachment attachment{
       .view = targets.hudless.view,
@@ -672,7 +684,7 @@ void encode_hudless(wgpu::CommandEncoder& cmd, const Viewport& shown, const std:
   const auto pass = cmd.BeginRenderPass(&passDesc);
   draw(pass);
   pass.SetPipeline(g_worker.hudlessPipeline);
-  pass.SetBindGroup(0, webgpu::g_device.CreateBindGroup(&groupDesc));
+  pass.SetBindGroup(0, g_worker.hudlessBindGroup);
   pass.SetViewport(shown.left, shown.top, shown.width, shown.height, 0.f, 1.f);
   pass.Draw(3);
   pass.End();
@@ -709,30 +721,36 @@ void render_composite(const CompositeDraw&, const wgpu::RenderPassEncoder& pass)
       in.jitterX / sceneWidth,
       in.jitterY / sceneHeight,
   };
-  const wgpu::BufferDescriptor bufferDesc{
-      .label = "Scene composite extents",
-      .usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst,
-      .size = sizeof(extents),
-      .mappedAtCreation = true,
-  };
-  const auto buffer = webgpu::g_device.CreateBuffer(&bufferDesc);
-  std::memcpy(buffer.GetMappedRange(0, sizeof(extents)), extents.data(), sizeof(extents));
-  buffer.Unmap();
-  const std::array entries{
-      wgpu::BindGroupEntry{.binding = 0, .textureView = color.view},
-      wgpu::BindGroupEntry{.binding = 1, .textureView = targets.depth.view},
-      wgpu::BindGroupEntry{.binding = 2, .sampler = g_worker.sampler},
-      wgpu::BindGroupEntry{.binding = 3, .buffer = buffer, .size = sizeof(extents)},
-      wgpu::BindGroupEntry{.binding = 4, .textureView = targets.color.view},
-  };
-  const wgpu::BindGroupDescriptor desc{
-      .label = "Scene composite",
-      .layout = g_worker.layout,
-      .entryCount = entries.size(),
-      .entries = entries.data(),
-  };
+  if (!g_worker.compositeUniform) {
+    const wgpu::BufferDescriptor bufferDesc{
+        .label = "Scene composite extents",
+        .usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst,
+        .size = sizeof(extents),
+    };
+    g_worker.compositeUniform = webgpu::g_device.CreateBuffer(&bufferDesc);
+  }
+  webgpu::g_queue.WriteBuffer(g_worker.compositeUniform, 0, extents.data(), sizeof(extents));
+  if (!g_worker.compositeBindGroup || g_worker.compositeUpscale != upscale ||
+      g_worker.compositeTargets.lock() != g_worker.task->targets) {
+    const std::array entries{
+        wgpu::BindGroupEntry{.binding = 0, .textureView = color.view},
+        wgpu::BindGroupEntry{.binding = 1, .textureView = targets.depth.view},
+        wgpu::BindGroupEntry{.binding = 2, .sampler = g_worker.sampler},
+        wgpu::BindGroupEntry{.binding = 3, .buffer = g_worker.compositeUniform, .size = sizeof(extents)},
+        wgpu::BindGroupEntry{.binding = 4, .textureView = targets.color.view},
+    };
+    const wgpu::BindGroupDescriptor desc{
+        .label = "Scene composite",
+        .layout = g_worker.layout,
+        .entryCount = entries.size(),
+        .entries = entries.data(),
+    };
+    g_worker.compositeBindGroup = webgpu::g_device.CreateBindGroup(&desc);
+    g_worker.compositeTargets = g_worker.task->targets;
+    g_worker.compositeUpscale = upscale;
+  }
   gfx::bind_pipeline(g_worker.pipeline, pass);
-  pass.SetBindGroup(0, webgpu::g_device.CreateBindGroup(&desc));
+  pass.SetBindGroup(0, g_worker.compositeBindGroup);
   pass.Draw(3);
 }
 

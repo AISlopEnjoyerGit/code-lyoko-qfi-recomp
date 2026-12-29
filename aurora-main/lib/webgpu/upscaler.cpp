@@ -503,6 +503,12 @@ void before_submit() noexcept {
   }
 }
 
+void after_submit() noexcept {
+  if (g_kind == Kind::Dlss) {
+    streamline::after_submit();
+  }
+}
+
 void before_present() noexcept {
   if (g_kind == Kind::Dlss) {
     streamline::before_present();
@@ -549,6 +555,7 @@ void set_generated_frames(int) noexcept {}
 int generated_frames() noexcept { return 0; }
 bool wants_hudless() noexcept { return false; }
 void before_submit() noexcept {}
+void after_submit() noexcept {}
 void before_present() noexcept {}
 void after_present() noexcept {}
 void suspend_frame_generation() noexcept {}

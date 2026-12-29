@@ -700,6 +700,7 @@ void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
         ZoneScopedN("Queue Submit");
         webgpu::upscaler::before_submit();
         g_queue.Submit(1, &buffer);
+        webgpu::upscaler::after_submit();
       }
 
       if (g_metalfxPendingOutput) {

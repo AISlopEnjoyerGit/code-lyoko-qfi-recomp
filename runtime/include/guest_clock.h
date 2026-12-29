@@ -23,5 +23,9 @@ uint64_t ElapsedNs();
 void SetElapsedNs(uint64_t ns);
 // det: wall pacing multiplier, 0 = unpaced
 void SetSpeed(double speed);
+// Read-only projection of a guest timestamp and interval onto the host wall clock.
+// Returns false when unpaced (deterministic mode with speed <= 0).
+bool WallSchedule(Clock::time_point guestBase, Clock::duration guestInterval,
+                  uint64_t& wallBaseNanos, uint64_t& wallIntervalNanos);
 
 } // namespace GuestClock

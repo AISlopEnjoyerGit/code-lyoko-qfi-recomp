@@ -98,6 +98,7 @@ void set_generated_frames(int count) noexcept; // any thread; 0 turns Frame Gene
 int generated_frames() noexcept;
 bool wants_hudless() noexcept;
 void before_submit() noexcept;
+void after_submit() noexcept;
 void before_present() noexcept;
 void after_present() noexcept;
 // Frame Generation must be off while the swap chain changes.

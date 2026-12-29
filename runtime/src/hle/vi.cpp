@@ -195,41 +195,45 @@ void SleepPreciselyUntil(Clock::time_point deadline, bool finishWithSpin = false
     if (now >= deadline) {
         return;
     }
-    const auto timerDeadline =
-        finishWithSpin && deadline - now > spinWindow ? deadline - spinWindow : deadline;
+    const bool useTimer = !finishWithSpin || (deadline - now > spinWindow);
+    const auto timerDeadline = finishWithSpin ? deadline - spinWindow : deadline;
+    if (useTimer) {
 #if defined(_WIN32)
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
 #endif
-    struct HighResolutionTimer {
-        HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                                               TIMER_MODIFY_STATE | SYNCHRONIZE);
-        ~HighResolutionTimer() {
-            if (handle != nullptr) {
-                CloseHandle(handle);
+        struct HighResolutionTimer {
+            HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                                   TIMER_MODIFY_STATE | SYNCHRONIZE);
+            ~HighResolutionTimer() {
+                if (handle != nullptr) {
+                    CloseHandle(handle);
+                }
+            }
+        };
+        static thread_local HighResolutionTimer timer;
+        bool waited = false;
+        if (timer.handle != nullptr) {
+            const auto remaining100ns =
+                std::chrono::duration_cast<std::chrono::duration<int64_t, std::ratio<1, 10000000>>>(timerDeadline - now);
+            LARGE_INTEGER due{};
+            due.QuadPart = -std::max<int64_t>(remaining100ns.count(), 1);
+            if (SetWaitableTimerEx(timer.handle, &due, 0, nullptr, nullptr, nullptr, 0) != FALSE) {
+                WaitForSingleObject(timer.handle, INFINITE);
+                waited = true;
             }
         }
-    };
-    static thread_local HighResolutionTimer timer;
-    if (timer.handle != nullptr) {
-        const auto remaining100ns =
-            std::chrono::duration_cast<std::chrono::duration<int64_t, std::ratio<1, 10000000>>>(timerDeadline - now);
-        LARGE_INTEGER due{};
-        due.QuadPart = -std::max<int64_t>(remaining100ns.count(), 1);
-        if (SetWaitableTimerEx(timer.handle, &due, 0, nullptr, nullptr, nullptr, 0) != FALSE) {
-            WaitForSingleObject(timer.handle, INFINITE);
-            if (!finishWithSpin) {
-                return;
-            }
+        if (!waited && Clock::now() < timerDeadline) {
+            std::this_thread::sleep_until(timerDeadline);
         }
-    }
+#else
+        if (Clock::now() < timerDeadline) {
+            std::this_thread::sleep_until(timerDeadline);
+        }
 #endif
-    if (!finishWithSpin) {
-        std::this_thread::sleep_until(deadline);
-        return;
     }
-    if (Clock::now() < timerDeadline) {
-        std::this_thread::sleep_until(timerDeadline);
+    if (!finishWithSpin) {
+        return;
     }
     // This runs only for the final fraction of a VI interval. Do not yield the
     // host thread here: a scheduler quantum is larger than the remaining
@@ -498,9 +502,11 @@ void VI_HLE_WaitForNextRetracePoll() {
     }
     // Audio DMA and alarm queues still need regular service even when the VI
     // deadline is farther away. The high-resolution wait removes the 1 ms
-    // scheduler overshoot when retrace is the next event.
+    // scheduler overshoot when retrace is the next event, and also keeps the
+    // penultimate slice from overshooting past the retrace boundary.
     const bool retraceIsNext = retraceDeadline <= now + 1ms;
-    SleepPreciselyUntil(GuestClock::Advance(retraceIsNext ? retraceDeadline : now + 1ms), retraceIsNext,
+    const bool preciseWake = retraceIsNext || retraceDeadline <= now + 1ms + kFinalSpinWindow * 2;
+    SleepPreciselyUntil(GuestClock::Advance(retraceIsNext ? retraceDeadline : now + 1ms), preciseWake,
                         kFinalSpinWindow);
 }
 
@@ -511,10 +517,11 @@ namespace {
 // already elapse while this frame was being produced?". Producer-thread only.
 uint32_t s_lastPacedRetraceCount = ~0u;
 
-// Last presentation anchor handed to Aurora, in nanoseconds on the VI retrace
-// grid. Guarantees consecutive sealed frames never share an anchor (see the
-// comment at the stamping site). Producer-thread only, like the memo above.
+// Last presentation anchor and interval handed to Aurora, in nanoseconds on the
+// host wall-clock VI retrace grid. Guarantees consecutive sealed frames never
+// share an anchor (see the comment at the stamping site). Producer-thread only.
 uint64_t s_lastPresentAnchorNanos = 0;
+uint64_t s_lastPresentIntervalNanos = 0;
 
 // Sleeps to the same VI retrace boundary VIWaitForRetrace targets, servicing alarms every 1 ms so audio
 // DMA and timers keep running, then delivers that retrace so guest logic starts exactly on the grid.
@@ -619,9 +626,8 @@ void VI_HLE_NoteGuestWait() {
 }
 
 void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
-    if (GuestClock::Deterministic()) {
-        paceToRetrace = false;
-    }
+    const bool deterministic = GuestClock::Deterministic();
+    const bool paceGuest = paceToRetrace && !deterministic;
     if (s_presentSequenceActive.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
@@ -634,58 +640,66 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
     PerfStats::FrameTiming timing;
     uint32_t retracesElapsed = 0;
     if (paceToRetrace) {
-        uint64_t baseNanos = 0;
-        uint64_t intervalNanos = 0;
+        Clock::time_point lastRetrace{};
+        Clock::duration retraceInterval{};
         uint32_t retraceCount = 0;
         {
             std::lock_guard<std::mutex> lock(g_viMutex);
             EnsureInitializedLocked();
-            paceDeadline = g_vi.lastRetrace + g_vi.retraceInterval;
+            lastRetrace = g_vi.lastRetrace;
+            retraceInterval = g_vi.retraceInterval;
+            paceDeadline = lastRetrace + retraceInterval;
             retraceCount = g_vi.retraceCount;
-            baseNanos = static_cast<uint64_t>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    g_vi.lastRetrace.time_since_epoch())
-                    .count());
-            intervalNanos = static_cast<uint64_t>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(g_vi.retraceInterval)
-                    .count());
         }
-        // Hold the frame to its boundary only when no retrace elapsed during
-        // its production. A frame that missed its boundary presents
-        // immediately: hardware would quantize down to the next vblank here,
-        // but free-running late frames matches the previous pacer and keeps a
-        // heavy scene at e.g. 50 fps instead of hard 30.
-        retracesElapsed = retraceCount - s_lastPacedRetraceCount;
-        paceThisFrame = retracesElapsed == 0;
-        s_lastPacedRetraceCount = retraceCount;
-        // aurora_report_producer_paced needs a different signal than the pace-wait above: the guest
-        // self-paces via VIWaitForRetrace, so one retrace per produced frame is the healthy locked-60
-        // cadence, and zero only happens when production outruns VI. "Kept up" means <=1 retrace
-        // elapsed; 2+ means a boundary was missed, so Aurora seals that frame without its interpolated
-        // slots (a windowed backstop lowers the slot target only under sustained overload).
-        timing.missedRetrace = retracesElapsed > 1;
-        timing.retracesElapsed = retracesElapsed;
-        timing.slackMs = std::chrono::duration<float, std::milli>(paceDeadline - sequenceStart).count();
-        aurora_report_producer_paced(!timing.missedRetrace);
-        // Stamp the sealed frame's presentation schedule so Aurora paces interpolated slots against
-        // this same VI timeline. Anchor to the NEXT retrace boundary, not the period just produced,
-        // since slots anchored to the current period would already be expired by seal time. Encoding
-        // overruns are corrected by sliding the whole slot group forward onto a later boundary of this
-        // same grid, so this stays the single cadence authority. Anchors must also be strictly
-        // monotonic: two frames sealed before lastRetrace advances would collide on one boundary and
-        // burst-present, so a colliding anchor steps onto the next grid point instead of repeating it.
-        uint64_t anchorNanos = baseNanos + intervalNanos;
-        if (s_lastPresentAnchorNanos != 0 && anchorNanos <= s_lastPresentAnchorNanos) {
-            anchorNanos = s_lastPresentAnchorNanos + intervalNanos;
+        uint64_t baseNanos = 0;
+        uint64_t intervalNanos = 0;
+        if (GuestClock::WallSchedule(lastRetrace, retraceInterval, baseNanos, intervalNanos)) {
+            // Hold the guest thread to its boundary only in non-deterministic mode
+            // when no retrace elapsed during production (deterministic mode paces
+            // the guest clock inside VIWaitForRetrace / LyokoPacing). Even in
+            // deterministic real-time mode, publish the host wall-clock VI grid to
+            // Aurora so its presenter holds a steady phase and smooth 1% lows.
+            retracesElapsed = retraceCount - s_lastPacedRetraceCount;
+            paceThisFrame = paceGuest && retracesElapsed == 0;
+            s_lastPacedRetraceCount = retraceCount;
+            timing.missedRetrace = retracesElapsed > 1;
+            timing.retracesElapsed = retracesElapsed;
+            const auto wallDeadline = Clock::time_point{std::chrono::nanoseconds{baseNanos + intervalNanos}};
+            timing.slackMs = std::chrono::duration<float, std::milli>(wallDeadline - sequenceStart).count();
+            aurora_report_producer_paced(!timing.missedRetrace);
+            // Stamp the sealed frame's presentation schedule so Aurora paces native
+            // frames (and interpolated slots) against this same VI timeline. Anchor
+            // to the NEXT retrace boundary on the host wall clock and keep anchors
+            // strictly monotonic unless the target interval changed (e.g. speed or
+            // 50/60 Hz switch).
+            if (intervalNanos != s_lastPresentIntervalNanos) {
+                s_lastPresentAnchorNanos = 0;
+                s_lastPresentIntervalNanos = intervalNanos;
+            }
+            const uint64_t anchorNanos = baseNanos + intervalNanos;
+            if (s_lastPresentAnchorNanos != 0 && anchorNanos <= s_lastPresentAnchorNanos) {
+                // Two frames sealed within the same retrace (e.g. during boot):
+                // present this extra frame immediately without pushing the anchor
+                // cursor ahead of the true VI grid (which would permanently push
+                // subsequent frames' frameStart into the future and disable pacing).
+                aurora_set_present_schedule(0, 0);
+            } else {
+                s_lastPresentAnchorNanos = anchorNanos;
+                aurora_set_present_schedule(anchorNanos, intervalNanos);
+            }
+        } else {
+            // Unpaced deterministic replay (--replay-speed 0): present immediately.
+            s_lastPresentAnchorNanos = 0;
+            s_lastPresentIntervalNanos = 0;
+            aurora_set_present_schedule(0, 0);
         }
-        s_lastPresentAnchorNanos = anchorNanos;
-        aurora_set_present_schedule(anchorNanos, intervalNanos);
     } else {
         // Retrace-context presents (VI black, boot) have no display period of
         // their own to subdivide; present as soon as the frame is ready. The
         // schedule grid is gone, so the anchor cursor must not constrain the
         // next paced frame.
         s_lastPresentAnchorNanos = 0;
+        s_lastPresentIntervalNanos = 0;
         aurora_set_present_schedule(0, 0);
     }
 
@@ -699,17 +713,17 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
         std::lock_guard<std::mutex> lock(g_viMutex);
         s_lastPacedRetraceCount = g_vi.retraceCount;
     }
-    if (paceToRetrace && s_lateTickStart.load(std::memory_order_relaxed)) {
+    if (paceGuest && s_lateTickStart.load(std::memory_order_relaxed)) {
         HoldForLateTickStart(retracesElapsed);
     }
     {
         std::lock_guard<std::mutex> lock(s_lateTickMutex);
-        if (paceToRetrace) {
+        if (paceGuest) {
             // The next tick starts here.
             s_lateTickWork.OnTickStart(SteadyNanos());
         } else {
-            // A retrace-context present (VI black, boot) is not a tick boundary: drop the measurement
-            // instead of re-anchoring it, so the sample can be neither cut short nor stretched.
+            // A retrace-context present (VI black, boot) or deterministic guest wait
+            // is not a non-deterministic tick boundary: drop the measurement.
             s_lateTickWork.Discard();
         }
     }
@@ -729,6 +743,8 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
         if (BeginAuroraFrame()) {
             settings_overlay::Draw();
             aurora_repeat_display();
+            s_lastPresentAnchorNanos = 0;
+            s_lastPresentIntervalNanos = 0;
             aurora_set_present_schedule(0, 0);
             EndAuroraFrame();
         }

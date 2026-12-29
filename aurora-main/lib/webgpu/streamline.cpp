@@ -499,11 +499,16 @@ void before_submit() noexcept {
   }
 }
 
+void after_submit() noexcept {
+  if (g_generationOk) {
+    marker(sl::PCLMarker::eRenderSubmitEnd);
+  }
+}
+
 void before_present() noexcept {
   if (!g_generationOk) {
     return;
   }
-  marker(sl::PCLMarker::eRenderSubmitEnd);
   g_framesWithInputs = g_frameHasInputs ? g_framesWithInputs + 1 : 0;
   apply_generation(g_framesWithInputs >= kWarmFrames ? generated_frames() : 0);
   marker(sl::PCLMarker::ePresentStart);
@@ -568,6 +573,7 @@ bool evaluate(const FrameInputs&, bool) noexcept { return false; }
 void set_generated_frames(int) noexcept {}
 int generated_frames() noexcept { return 0; }
 void before_submit() noexcept {}
+void after_submit() noexcept {}
 void before_present() noexcept {}
 void after_present() noexcept {}
 void suspend_frame_generation() noexcept {}

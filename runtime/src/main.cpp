@@ -182,6 +182,29 @@ public:
         } else {
             RT_LOG(RT_TAG_RUNTIME) << "timeBeginPeriod(1) failed: " << result << std::endl;
         }
+        // Prevent Windows 11 from ignoring our timer resolution or EcoQoS-throttling
+        // the game's low-duty-cycle threads onto slow states / coalesced timers.
+        struct PowerThrottlingState {
+            ULONG Version;
+            ULONG ControlMask;
+            ULONG StateMask;
+        };
+        constexpr ULONG kPowerThrottlingCurrentVersion = 1;
+        constexpr ULONG kExecutionSpeed = 0x1;
+        constexpr ULONG kIgnoreTimerResolution = 0x4;
+        constexpr DWORD kProcessPowerThrottling = 4;
+        using SetProcessInfoFn = BOOL(WINAPI*)(HANDLE, DWORD, LPVOID, DWORD);
+        if (HMODULE kernel32 = ::GetModuleHandleW(L"kernel32.dll")) {
+            if (auto setProcessInfo =
+                    reinterpret_cast<SetProcessInfoFn>(::GetProcAddress(kernel32, "SetProcessInformation"))) {
+                PowerThrottlingState state{
+                    kPowerThrottlingCurrentVersion,
+                    kExecutionSpeed | kIgnoreTimerResolution,
+                    0,
+                };
+                setProcessInfo(::GetCurrentProcess(), kProcessPowerThrottling, &state, sizeof(state));
+            }
+        }
     }
 
     ~WindowsTimerResolutionGuard() {

@@ -15,6 +15,7 @@ bool evaluate(const FrameInputs& inputs, bool warmUp) noexcept;
 void set_generated_frames(int count) noexcept;
 int generated_frames() noexcept;
 void before_submit() noexcept;
+void after_submit() noexcept;
 void before_present() noexcept;
 void after_present() noexcept;
 void suspend_frame_generation() noexcept;
